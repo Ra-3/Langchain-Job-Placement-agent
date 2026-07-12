@@ -1,11 +1,21 @@
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv()
 
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
 
 class Settings:
     def __init__(self) -> None:
+        # Local-first persistence: SQLite file under ./data by default. Point
+        # DATABASE_URL at PostgreSQL later without touching any other code.
+        self.database_url = os.getenv(
+            "DATABASE_URL", f"sqlite:///{BASE_DIR / 'data' / 'jobagent.db'}"
+        )
+        self.scheduler_enabled = os.getenv("JOB_SCHEDULER_ENABLED", "1") not in ("0", "false", "False")
         self.openai_api_key = os.getenv("OPENAI_API_KEY")
         self.gemini_api_key = os.getenv("GEMINI_API_KEY")
         self.gemini_model_name = os.getenv("GEMINI_MODEL_NAME", "gemini-2.5-flash")

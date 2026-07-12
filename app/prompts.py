@@ -50,9 +50,42 @@ RESUME_INSIGHTS_SYSTEM = "You analyze resumes accurately and concisely. Respond 
 
 RESUME_INSIGHTS_USER = """Analyze this resume for the target role.
 {format_instructions}
+Analysis mode: {analysis_focus}
 Target role: {target_role}
 Resume:
 {resume_text}"""
+
+# What each selectable analysis mode should focus on. Keys match the
+# analysis_type accepted by POST /resume/analyze.
+RESUME_ANALYSIS_FOCUS = {
+    "ats": (
+        "ATS scan - evaluate the resume the way applicant tracking software would: "
+        "keyword and skill coverage for the target role, standard section headings, and "
+        "anything that would lower an automated score. Put missing keywords in skill_gaps "
+        "and concrete ATS fixes in improvement_suggestions."
+    ),
+    "keywords": (
+        "Keyword matching - compare the resume's wording against typical job postings for "
+        "the target role. extracted_skills = keywords the resume already matches, "
+        "skill_gaps = high-value keywords that are missing, improvement_suggestions = where "
+        "to naturally add them."
+    ),
+    "formatting": (
+        "Experience and formatting check - review chronology and date consistency, spot "
+        "employment gaps, section order, education placement, and layout choices that break "
+        "machine parsing (tables, columns, graphics). Put every finding in "
+        "improvement_suggestions."
+    ),
+    "human": (
+        "Manual human review - read like a recruiter or hiring manager: overall achievements, "
+        "relevance to the role, and how well the career story is told. "
+        "improvement_suggestions should focus on impact, evidence, and storytelling."
+    ),
+}
+
+RESUME_ANALYSIS_FOCUS_DEFAULT = (
+    "Full review - skills, gaps versus the target role, and the highest-impact improvements."
+)
 
 
 # --- Cover letter (POST /cover-letter/generate) ------------------------------
@@ -60,7 +93,95 @@ Resume:
 COVER_LETTER_SYSTEM = "Write only the finished cover letter with no commentary."
 
 COVER_LETTER_USER = """Draft a concise {tone} cover letter.
+Letter type: {letter_style}
 Job title: {job_title}
 Company: {company_name}
 Job description: {job_description}
 Resume: {resume_text}"""
+
+# Selectable letter types. Keys match letter_type on POST /cover-letter/generate.
+COVER_LETTER_STYLES = {
+    "application": (
+        "Application letter - responding directly to this posted job opening; reference the "
+        "role and its stated requirements."
+    ),
+    "prospecting": (
+        "Prospecting letter - cold outreach to a company with no posted opening; express "
+        "interest in future or unadvertised roles like this one and ask who to speak with."
+    ),
+    "networking": (
+        "Networking letter - a warm note asking for advice, an introduction, or a referral "
+        "related to this kind of role; not a direct application."
+    ),
+}
+
+
+# --- Resume tailoring (POST /resumes/tailor) ---------------------------------
+# Hard honesty constraint: the model may only reword and reorder what the
+# master resume already proves - never invent experience, metrics, or skills.
+
+TAILOR_RESUME_SYSTEM = (
+    "You tailor resumes. STRICT RULES: never invent experience, employers, dates, "
+    "metrics, certifications, or skills that are not present in the master resume. "
+    "You may only reword, reorder, emphasize, and trim existing content so it speaks "
+    "to the target job. Keep the same overall structure and roughly the same length. "
+    "Output only the tailored resume text with no commentary."
+)
+
+TAILOR_RESUME_USER = """Target job title: {job_title}
+Target company: {company_name}
+Job description:
+{job_description}
+
+Master resume (the only source of truth):
+{resume_text}"""
+
+
+# --- Interview preparation (POST /applications/id/generate) ------------------
+# Output is parsed against the InterviewPrep schema in langchain_client.py.
+
+INTERVIEW_PREP_SYSTEM = (
+    "You are an interview coach. Base every question on the actual job description "
+    "and every STAR story strictly on the candidate's real resume and achievements - "
+    "never invent projects or results. Respond only in the requested JSON format."
+)
+
+INTERVIEW_PREP_USER = """Prepare the candidate for this interview.
+{format_instructions}
+Job title: {job_title}
+Company: {company_name}
+Job description:
+{job_description}
+
+Candidate resume:
+{resume_text}
+
+Candidate achievement library (real, reusable stories):
+{achievements}"""
+
+
+# --- Company research brief (POST /applications/id/generate) ------------------
+
+COMPANY_RESEARCH_SYSTEM = (
+    "You produce a short pre-interview company research brief. Only state facts you "
+    "are confident about; for anything uncertain, phrase it as a question the "
+    "candidate should verify. Use short markdown sections. Maximum 220 words."
+)
+
+COMPANY_RESEARCH_USER = """Company: {company_name}
+Role applied for: {job_title}
+Job description: {job_description}
+Cover: what the company does, likely team context for this role, 3 smart questions
+to ask the interviewer, and 3 things to verify on their website or LinkedIn."""
+
+
+# --- Follow-up email (POST /applications/id/generate) -------------------------
+
+FOLLOWUP_EMAIL_SYSTEM = (
+    "Write a short, warm, professional follow-up email (under 120 words). "
+    "Output only the email body with a subject line on the first line as 'Subject: ...'."
+)
+
+FOLLOWUP_EMAIL_USER = """The candidate applied for {job_title} at {company_name} on {applied_date}.
+Context: {context}
+Write a polite follow-up checking on the application status and briefly restating fit."""

@@ -12,7 +12,15 @@ Built with **FastAPI + LangChain (LCEL)** on the backend, **React + Vite** on th
 - **Live job discovery** — 10 real Google Jobs listings per search with title, company, location, summary, posting link, and a personalized match score (35–98) computed from role fit, location fit, and resume-skill overlap.
 - **Resume analysis** — paste text or upload **PDF/DOCX/TXT/MD**; skills are extracted, compared against viewed jobs, and gaps returned with improvement suggestions. A Markdown report is downloadable from the UI.
 - **Cover letter generation** — tailored to the selected job and stored resume, with tone control.
-- **Session memory** — role, city, experience, resume, extracted skills, viewed jobs, and selected job persist across the session and reset with it.
+- **Three memory levels, all persistent (SQLite)** — a permanent profile (contact details, skills, preferred roles/locations, salary expectations — auto-fed by resume analysis), session memory that survives backend restarts, and per-application memory. Swap to PostgreSQL later by setting `DATABASE_URL`.
+- **Application tracker** — Kanban pipeline (Discovered → Saved → Preparing → Applied → Interview → Offer → Rejected). Saving a job snapshots the posting (listings disappear), deduplicates by company/title/location/URL, and moving to *Applied* stamps the date and auto-creates a follow-up reminder.
+- **Per-job workspace** — every application carries its own evidence-based match table, cover letter, interview prep, company research brief, follow-up email, recruiter details, and notes.
+- **Evidence-based matching** — requirement → resume evidence → strong/partial/gap for every posting requirement, with a confidence level and a plain-language explanation. No resume, no invented score.
+- **Resume versions** — one master resume plus named variants. Tailoring proposes a diff against the master and requires your approval before anything is saved; the prompt (and the offline fallback) never invent experience.
+- **Scheduled searches + daily digest** — saved search profiles run on an interval via a local scheduler; only genuinely new, deduplicated jobs land in the digest, from which one click promotes a job into the tracker.
+- **Interview preparation** — likely technical/behavioral questions from the actual job description, questions to ask, and STAR stories built from a reusable achievement library.
+- **Reminders + calendar export** — follow-up reminders with due dates; each exports as a standard `.ics` event so no calendar API access is ever granted.
+- **Privacy first** — everything is stored in a local SQLite file; optional PII masking strips emails/phones/links/your name from resume text before any LLM call; a data inventory page and a "delete all my data" switch.
 - **Provider failover** — Gemini is primary; requests transparently retry on Groq when Gemini fails (e.g. free-tier quota); deterministic fallbacks keep every endpoint functional with no LLM at all.
 - **Observability** — every request is a Langfuse trace with session/user attribution, nested LCEL generations (model + token usage), and the SerpAPI call as a tool span.
 - **Auth0** — SPA login on the frontend; mandatory JWT validation (JWKS, RS256) on every protected backend endpoint.
@@ -79,6 +87,8 @@ Notes:
 - **Auth0**: create a Single Page Application and an API. Add `http://127.0.0.1:5173` (and `:8000`) to Allowed Callback URLs, Logout URLs, and Web Origins. No client secret is needed — the SPA uses public PKCE flow and the backend validates JWTs against the tenant JWKS. When `AUTH0_DOMAIN`/`AUTH0_AUDIENCE` are unset, auth stays disabled for local development.
 - **SerpAPI**: without a key, job search returns a friendly no-results fallback; everything else keeps working.
 - **Langfuse**: tracing activates when both keys are set; observations flush on shutdown.
+- **Persistence**: data lives in `data/jobagent.db` (SQLite, git-ignored) by default. Set `DATABASE_URL` to any SQLAlchemy URL — e.g. `postgresql+psycopg://user:pass@host/db` — to upgrade to PostgreSQL with no code changes.
+- **Scheduler**: saved searches run in-process while the backend is up (checks every 15 minutes for due searches). Set `JOB_SCHEDULER_ENABLED=0` to turn it off.
 
 ## Sample Workflows
 
@@ -109,6 +119,16 @@ All endpoints are prefixed with `/api`. Protected endpoints require `Authorizati
 | `GET` | `/sessions/{sessionId}/memory` | ✅ | Inspect short-term session memory |
 | `GET` | `/auth/session` | ✅ | Validate the bearer token and return the subject |
 | `GET` | `/health` | — | Backend readiness probe |
+| `GET/PUT` | `/profile` | ✅ | Permanent career profile (auto-fed by resume analysis) |
+| `GET/POST/PATCH/DELETE` | `/resumes`, `/resumes/{id}`, `/resumes/master` | ✅ | Master resume + approved variants |
+| `POST` | `/resumes/tailor` | ✅ | Propose a tailored resume (diff + approval required) |
+| `GET/POST/PATCH/DELETE` | `/applications`, `/applications/{id}` | ✅ | Application tracker (Kanban board at `/applications/board`) |
+| `POST` | `/applications/{id}/generate` | ✅ | Workspace assets: `match`, `cover_letter`, `interview`, `research`, `followup` |
+| `GET/POST/PATCH/DELETE` | `/searches`, `/searches/{id}` (+`/run`) | ✅ | Saved search profiles for the scheduler |
+| `GET/POST` | `/digest`, `/digest/{id}/save`, `/digest/{id}/review` | ✅ | New-jobs digest (deduplicated) |
+| `GET/POST/PATCH/DELETE` | `/reminders`, `/reminders/{id}` (+`/ics`) | ✅ | Reminders with `.ics` calendar export |
+| `GET/POST/PATCH/DELETE` | `/achievements`, `/achievements/{id}` | ✅ | Achievement library for STAR stories |
+| `GET/PUT/DELETE` | `/privacy`, `/privacy/settings`, `/privacy/data` | ✅ | Privacy settings, data inventory, delete-all |
 
 ## Observability (Langfuse)
 

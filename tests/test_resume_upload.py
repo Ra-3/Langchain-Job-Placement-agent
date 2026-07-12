@@ -1,9 +1,11 @@
 import io
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.agent_service import SESSION_MEMORY
 
 
 def _docx_bytes() -> bytes:
@@ -87,3 +89,65 @@ class ResumeUploadEndpointTests(unittest.TestCase):
         data = response.json()
         self.assertEqual(data["status"], "error")
         self.assertEqual(data["resume_text"], "")
+
+    def test_pdf_upload_resets_existing_session_memory(self) -> None:
+        session_id = "upload-pdf-reset"
+        SESSION_MEMORY.get(session_id).update(
+            {
+                "role": "Data Analyst",
+                "city": "Pune",
+                "experience": "4 years",
+                "jobs_viewed": [{"id": "old-job"}],
+                "chat_history": object(),
+            }
+        )
+
+        with patch(
+            "app.services.agent_service._extract_pdf_text",
+            return_value="Python developer with FastAPI and SQL experience.",
+        ):
+            response = self.client.post(
+                "/api/resume/upload",
+                data={"session_id": session_id, "clear_memory": "true"},
+                files={"file": ("new-resume.pdf", b"valid-pdf", "application/pdf")},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "success")
+        self.assertIsNone(data["memory"]["role"])
+        self.assertIsNone(data["memory"]["city"])
+        self.assertIsNone(data["memory"]["experience"])
+        self.assertEqual(data["memory"]["jobs_viewed"], [])
+        self.assertIn("Python developer", data["memory"]["resume_text"])
+        self.assertIn("Session memory cleared", data["message"])
+
+    def test_pdf_upload_can_keep_existing_session_memory(self) -> None:
+        session_id = "upload-pdf-keep"
+        SESSION_MEMORY.get(session_id).update(
+            {
+                "role": "Data Analyst",
+                "city": "Pune",
+                "experience": "4 years",
+                "jobs_viewed": [{"id": "old-job", "title": "Data Analyst"}],
+            }
+        )
+
+        with patch(
+            "app.services.agent_service._extract_pdf_text",
+            return_value="Python developer with FastAPI and SQL experience.",
+        ):
+            response = self.client.post(
+                "/api/resume/upload",
+                data={"session_id": session_id, "clear_memory": "false"},
+                files={"file": ("new-resume.pdf", b"valid-pdf", "application/pdf")},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["status"], "success")
+        self.assertEqual(data["memory"]["role"], "Data Analyst")
+        self.assertEqual(data["memory"]["city"], "Pune")
+        self.assertEqual(data["memory"]["experience"], "4 years")
+        self.assertEqual(data["memory"]["jobs_viewed"][0]["id"], "old-job")
+        self.assertIn("Python developer", data["memory"]["resume_text"])

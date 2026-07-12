@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowUpRight,
   Bot,
+  BookmarkPlus,
   BriefcaseBusiness,
+  Building2,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clipboard,
   Copy,
   Database,
@@ -13,6 +14,7 @@ import {
   FileText,
   KeyRound,
   Loader2,
+  MapPin,
   Mail,
   Paperclip,
   Play,
@@ -38,15 +40,16 @@ import {
 import { api } from "./api/client";
 import {
   endpointCatalog,
-  quickPrompts,
   scenarioGroups,
   workflowSteps,
 } from "./data/scenarios";
+import { coverLetterTypes } from "./data/coverLetterTypes";
 import architectureDiagram from "../diagram_architecture.png";
 import passFailDiagram from "../diagram_passfail.png";
 import langfuseLogo from "./assets/langfuse-icon.svg";
 import jobAgentLogo from "./assets/job-agent-logo.svg";
 import { useToast } from "./ui/ToastProvider";
+import MemoryChoiceDialog from "./ui/MemoryChoiceDialog";
 
 const uuid = () =>
   globalThis.crypto?.randomUUID?.() ??
@@ -59,8 +62,9 @@ const starterMessages = [
     id: "assistant-welcome",
     sender: "assistant",
     route: "SYSTEM",
+    action: "job_search_setup",
     text:
-      "Connect the FastAPI backend, then ask me to search jobs, analyze your resume, or draft a cover letter.",
+      "You're ready to search. Enter a role below and I’ll return job cards here with Select, Save, and Cover Letter actions.",
   },
 ];
 
@@ -125,12 +129,180 @@ function TechBadge({ label, Icon, color, monogram, logo }) {
   );
 }
 
+function DashboardConversationMessage({
+  message,
+  auth,
+  busy,
+  letterType,
+  onLetterTypeChange,
+  onLogin,
+  onSelectJob,
+  onSaveJob,
+  onPrepareCoverLetter,
+  onGenerateCoverLetter,
+  jobForm,
+  onJobFormChange,
+  onSearchJobs,
+  onUploadResume,
+}) {
+  const isUser = message.sender === "user";
+  const toolsAvailable = !auth.enabled || auth.isAuthenticated;
+  const isWelcomeMessage = message.id === "assistant-welcome";
+  const displayText = isWelcomeMessage ? starterMessages[0].text : message.text;
+
+  return (
+    <article className={`message-row ${isUser ? "from-user" : "from-agent"}`}>
+      <span className="avatar" aria-hidden="true">
+        {isUser ? <User size={16} /> : <Bot size={16} />}
+      </span>
+      <div className="message-bubble">
+        <div className="message-meta">
+          <strong>{isUser ? "You" : "Agent"}</strong>
+          <span>{message.route || "AGENT"}</span>
+        </div>
+        {displayText && <p>{displayText}</p>}
+
+        {message.action === "login" && auth.enabled && !auth.isAuthenticated && (
+          <button className="button chat-login-button" type="button" onClick={onLogin}>
+            <Auth0Logo size={15} />
+            Log in with Auth0
+          </button>
+        )}
+
+        {(message.action === "job_search_setup" || isWelcomeMessage) && toolsAvailable && (
+          <div className="chat-job-search-form">
+            <div className="chat-job-search-fields">
+              <label>
+                Role
+                <input
+                  value={jobForm.role}
+                  placeholder="Python Developer"
+                  onChange={(event) => onJobFormChange("role", event.target.value)}
+                />
+              </label>
+              <label>
+                Location
+                <input
+                  value={jobForm.location}
+                  placeholder="Bengaluru or Remote"
+                  onChange={(event) => onJobFormChange("location", event.target.value)}
+                />
+              </label>
+              <label>
+                Experience
+                <input
+                  value={jobForm.experience}
+                  placeholder="3 years"
+                  onChange={(event) => onJobFormChange("experience", event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="chat-job-search-actions">
+              <button className="button" type="button" onClick={onSearchJobs}>
+                <Search size={15} /> Search jobs in chat
+              </button>
+              <button className="button secondary" type="button" onClick={onUploadResume}>
+                <Paperclip size={15} /> Upload resume
+              </button>
+            </div>
+            <small>After selecting a result, I’ll ask whether you want an application, prospecting, or networking letter.</small>
+          </div>
+        )}
+
+        {(message.action === "job_search_setup" || isWelcomeMessage) && !toolsAvailable && (
+          <button className="button chat-login-button" type="button" onClick={onLogin}>
+            <Auth0Logo size={15} /> Log in to search jobs
+          </button>
+        )}
+
+        {toolsAvailable && Array.isArray(message.jobs) && message.jobs.length > 0 && (
+          <div className="agent-jobs-grid dashboard-chat-jobs">
+            {message.jobs.map((job) => (
+              <article className="agent-job-card" key={job.id}>
+                <div className="agent-job-head">
+                  <h4>{job.title}</h4>
+                  {job.match != null && <span className="agent-job-match">{job.match}%</span>}
+                </div>
+                <div className="agent-job-meta">
+                  <span><Building2 size={13} /> {job.company}</span>
+                  <span><MapPin size={13} /> {job.location}</span>
+                </div>
+                {job.summary && <p className="agent-job-summary">{job.summary}</p>}
+                <div className="agent-job-actions">
+                  {job.link && (
+                    <a className="agent-job-link" href={job.link} target="_blank" rel="noopener noreferrer">
+                      View posting <ArrowUpRight size={13} />
+                    </a>
+                  )}
+                  <button className="button secondary tiny" type="button" onClick={() => onSelectJob(job)}>
+                    <CheckCircle2 size={14} /> Select
+                  </button>
+                  <button className="button secondary tiny" type="button" onClick={() => onSaveJob(job)}>
+                    <BookmarkPlus size={14} /> Save
+                  </button>
+                  <button className="button tiny" type="button" onClick={() => onPrepareCoverLetter(job)}>
+                    <Mail size={14} /> Cover letter
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+
+        {toolsAvailable && message.action === "cover_letter_type" && message.job && (
+          <div className="chat-cover-choice">
+            <div className="cover-type-options" role="radiogroup" aria-label="Cover letter type">
+              {coverLetterTypes.map((type) => (
+                <button
+                  key={type.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={letterType === type.id}
+                  className={`cover-type-option${letterType === type.id ? " active" : ""}`}
+                  disabled={busy === "cover"}
+                  onClick={() => {
+                    onLetterTypeChange(type.id);
+                    onGenerateCoverLetter(message.job, type.id);
+                  }}
+                >
+                  <strong>{type.label}</strong>
+                  <span>{type.description}</span>
+                </button>
+              ))}
+            </div>
+            <small>Choose one type to generate the letter immediately.</small>
+          </div>
+        )}
+
+        {message.letter && (
+          <div className="dashboard-chat-letter">
+            <div className="dashboard-chat-letter-heading">
+              <span><Mail size={15} /> Cover letter</span>
+              {message.letterJob && (
+                <small>{message.letterJob.title} · {message.letterJob.company}</small>
+              )}
+            </div>
+            <div className="dashboard-chat-letter-body">
+              {message.letter
+                .split(/\n{2,}/)
+                .filter((paragraph) => paragraph.trim())
+                .map((paragraph, index) => <p key={index}>{paragraph.trim()}</p>)}
+            </div>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
 function mergeMemory(current, patch = {}) {
   return {
     ...current,
     ...patch,
     jobsViewed: patch.jobsViewed || current.jobsViewed || [],
-    selectedJob: patch.selectedJob || current.selectedJob,
+    selectedJob: Object.prototype.hasOwnProperty.call(patch, "selectedJob")
+      ? patch.selectedJob
+      : current.selectedJob,
   };
 }
 
@@ -151,14 +323,14 @@ export default function App({ auth }) {
   const { notify } = useToast();
   const [messages, setMessages] = useState(starterMessages);
   const [chatText, setChatText] = useState("");
-  // `busy` tracks WHICH action is in flight ("chat" | "search" | "analyze" |
-  // "upload" | "cover") so each button shows its own loader. `isWorking` stays
-  // as a derived global flag for anything that should disable during any call.
+  // `busy` tracks non-chat tools (search, analysis, upload, cover generation).
+  // Chat has separate pending state so its composer never becomes globally locked.
   const [busy, setBusy] = useState(null);
   const isWorking = busy !== null;
-  // Which job card triggered a cover-letter request, so only that card's button
-  // shows a loader.
-  const [coverJobId, setCoverJobId] = useState(null);
+  // Chat requests are tracked separately so the dashboard composer remains
+  // available while another tool is working (or while a prior reply streams).
+  const [chatPendingCount, setChatPendingCount] = useState(0);
+  const isChatWorking = chatPendingCount > 0;
   const [token, setToken] = useState("");
   const [memory, setMemory] = useState({
     role: "",
@@ -175,21 +347,23 @@ export default function App({ auth }) {
     experience: "",
   });
   const [jobFormPrefilled, setJobFormPrefilled] = useState(false);
-  const [chatExpanded, setChatExpanded] = useState(false);
   const [jobs, setJobs] = useState([]);
   const [selectedJobId, setSelectedJobId] = useState("");
   const [resumeText, setResumeText] = useState("");
   const [analysis, setAnalysis] = useState(null);
   const [coverLetter, setCoverLetter] = useState("");
+  const [coverLetterType, setCoverLetterType] = useState("application");
   const [activity, setActivity] = useState([]);
   const [lightbox, setLightbox] = useState(null);
+  const [pendingPdf, setPendingPdf] = useState(null);
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
+  const coverPanelRef = useRef(null);
 
   // Keep the newest message / typing indicator in view.
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, busy]);
+  }, [messages, chatPendingCount]);
 
   useEffect(() => {
     if (!lightbox) return undefined;
@@ -217,17 +391,6 @@ export default function App({ auth }) {
     }
     return null;
   }, [jobs, memory.selectedJob, selectedJobId]);
-
-  const busyLabel =
-    {
-      chat: "Thinking…",
-      search: "Searching jobs…",
-      analyze: "Analyzing resume…",
-      upload: "Reading resume…",
-      cover: "Writing cover letter…",
-      health: "Checking backend…",
-      scenario: "Running scenario…",
-    }[busy] || "Working…";
 
   const authStatus = !auth.enabled
     ? "Auth0 not configured"
@@ -348,7 +511,7 @@ export default function App({ auth }) {
     ].slice(0, 8));
   };
 
-  const appendMessage = (sender, text, route, status, action) => {
+  const appendMessage = (sender, text, route, status, action, details = {}) => {
     setMessages((current) => [
       ...current,
       {
@@ -358,6 +521,7 @@ export default function App({ auth }) {
         route,
         status,
         action,
+        ...details,
       },
     ]);
   };
@@ -415,7 +579,20 @@ export default function App({ auth }) {
     }
 
     if (response.assistantMessage) {
-      appendMessage("assistant", response.assistantMessage, response.route, response.status);
+      appendMessage(
+        "assistant",
+        response.assistantMessage,
+        response.route,
+        response.status,
+        undefined,
+        {
+          jobs: response.jobs,
+          analysis: response.analysis,
+          letter: response.letter,
+          letterJob: response.letterJob,
+          letterType: response.letterType,
+        },
+      );
     }
 
     pushActivity(response.trace, sourceLabel);
@@ -475,7 +652,7 @@ export default function App({ auth }) {
 
     if (!ensureAuthed()) return;
 
-    setBusy("chat");
+    setChatPendingCount((current) => current + 1);
     notify({
       title: "POST /chat",
       description: "Routing message through the agent pipeline.",
@@ -524,6 +701,11 @@ export default function App({ auth }) {
                   text: response.assistantMessage || streamedText,
                   route: response.route,
                   status: response.status,
+                  jobs: response.jobs,
+                  analysis: response.analysis,
+                  letter: response.letter,
+                  letterJob: response.letterJob,
+                  letterType: response.letterType,
                 }
               : entry,
           ),
@@ -539,12 +721,28 @@ export default function App({ auth }) {
         intent: "danger",
       });
     } finally {
-      setBusy(null);
+      setChatPendingCount((current) => Math.max(0, current - 1));
     }
   };
 
-  const handleSearchJobs = async () => {
+  const handleSearchJobs = async ({ announceInChat = false } = {}) => {
     if (!ensureAuthed()) return;
+    if (!jobForm.role.trim()) {
+      notify({
+        title: "Add a target role",
+        description: "Enter the role you want before searching.",
+        intent: "warning",
+      });
+      return;
+    }
+    if (announceInChat) {
+      appendMessage(
+        "user",
+        `Find ${jobForm.role} jobs${jobForm.location ? ` in ${jobForm.location}` : ""}${jobForm.experience ? ` for ${jobForm.experience} experience` : ""}.`,
+        "USER",
+        "sent",
+      );
+    }
     setBusy("search");
     notify({
       title: "POST /jobs/search",
@@ -570,6 +768,7 @@ export default function App({ auth }) {
   const handleAnalyzeResume = async (override = {}) => {
     const text = override.resumeText ?? resumeText;
     const contextJobs = override.jobs ?? jobs;
+    const targetRole = override.targetRole ?? (memory.role || jobForm.role);
 
     if (!ensureAuthed()) return;
     setBusy("analyze");
@@ -586,7 +785,7 @@ export default function App({ auth }) {
           resumeText: text,
           jobs: contextJobs,
           sessionId,
-          targetRole: memory.role || jobForm.role,
+          targetRole,
         },
         accessToken,
       );
@@ -603,11 +802,7 @@ export default function App({ auth }) {
     }
   };
 
-  const handleResumeFile = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-
+  const uploadResumeFile = async (file, clearMemory = false) => {
     appendMessage("user", `Attached resume: ${file.name}`, "USER", "sent");
     if (!ensureAuthed()) return;
 
@@ -620,13 +815,37 @@ export default function App({ auth }) {
 
     try {
       const accessToken = await requireAccessToken();
-      const response = await api.uploadResume({ sessionId, file }, accessToken);
+      const response = await api.uploadResume(
+        { sessionId, file, clearMemory },
+        accessToken,
+      );
       if (response.resumeText) {
         setResumeText(response.resumeText);
       }
+      if (clearMemory && response.status === "success") {
+        setMemory({
+          role: "",
+          city: "",
+          experience: "",
+          jobsViewed: [],
+          selectedJob: null,
+          resumeText: "",
+          extractedSkills: [],
+        });
+        setJobs([]);
+        setSelectedJobId("");
+        setAnalysis(null);
+        setCoverLetter("");
+        setJobForm({ role: "", location: "", experience: "" });
+        setJobFormPrefilled(false);
+      }
       applyAgentResponse(response, "Resume upload");
       if (response.status === "success") {
-        await handleAnalyzeResume({ resumeText: response.resumeText });
+        await handleAnalyzeResume({
+          resumeText: response.resumeText,
+          jobs: clearMemory ? [] : jobs,
+          targetRole: clearMemory ? "" : undefined,
+        });
       }
     } catch (error) {
       notify({
@@ -639,15 +858,34 @@ export default function App({ auth }) {
     }
   };
 
+  const handleResumeFile = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    if (file.name.toLowerCase().endsWith(".pdf")) {
+      setPendingPdf(file);
+      return;
+    }
+
+    uploadResumeFile(file);
+  };
+
+  const resolvePdfMemoryChoice = (clearMemory) => {
+    const file = pendingPdf;
+    setPendingPdf(null);
+    if (file) uploadResumeFile(file, clearMemory);
+  };
+
   const openResumePicker = () => fileInputRef.current?.click();
 
   const handleGenerateCoverLetter = async (override = {}) => {
     const job = override.job === null ? null : override.job || selectedJob;
     const resume = override.resumeText === null ? "" : override.resumeText || resumeText || memory.resumeText;
+    const letterType = override.letterType || coverLetterType;
 
     if (!ensureAuthed()) return;
     setBusy("cover");
-    setCoverJobId(job?.id ?? null);
     notify({
       title: "POST /cover-letter/generate",
       description: job ? `${job.company} - ${job.title}` : "Awaiting selected job",
@@ -661,10 +899,14 @@ export default function App({ auth }) {
           job,
           resumeText: resume,
           sessionId,
+          letterType,
         },
         accessToken,
       );
-      applyAgentResponse({ ...response, route: "COVER_LETTER" }, "Cover letter");
+      applyAgentResponse(
+        { ...response, route: "COVER_LETTER", letterJob: job, letterType },
+        "Cover letter",
+      );
     } catch (error) {
       notify({
         title: "POST /cover-letter/generate - failed",
@@ -673,7 +915,6 @@ export default function App({ auth }) {
       });
     } finally {
       setBusy(null);
-      setCoverJobId(null);
     }
   };
 
@@ -777,14 +1018,53 @@ export default function App({ auth }) {
     await handleSendChat(flow.message);
   };
 
-  const handleSelectJob = (job) => {
+  const handleSelectJob = (job, askForLetterType = false) => {
     setSelectedJobId(job.id);
     setMemory((current) => ({ ...current, selectedJob: job }));
+    setCoverLetter("");
     notify({
-      title: "Memory updated",
-      description: `selected_job = ${job.company}`,
+      title: "Job selected",
+      description: `Choose a letter type in Cover Letter Studio for ${job.company}.`,
       intent: "success",
     });
+    if (askForLetterType) {
+      appendMessage(
+        "assistant",
+        `What type of cover letter would you like for ${job.title} at ${job.company}?`,
+        "COVER_LETTER",
+        "needs_input",
+        "cover_letter_type",
+        { job },
+      );
+    }
+  };
+
+  const handlePrepareCoverLetter = (job, stayInChat = false) => {
+    handleSelectJob(job, true);
+    if (!stayInChat) {
+      window.requestAnimationFrame(() => {
+        coverPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    }
+  };
+
+  const handleSaveJob = async (job) => {
+    if (!ensureAuthed()) return;
+    try {
+      const accessToken = await requireAccessToken();
+      const response = await api.createApplication({ job, session_id: sessionId }, accessToken);
+      notify({
+        title: response.created ? "Saved to tracker" : "Already in your tracker",
+        description: `${job.title} at ${job.company}`,
+        intent: "success",
+      });
+    } catch (error) {
+      notify({
+        title: "Could not save the job",
+        description: error.message,
+        intent: "danger",
+      });
+    }
   };
 
   const downloadAnalysisReport = () => {
@@ -881,7 +1161,7 @@ export default function App({ auth }) {
     document.setProperties({
       title: `Cover Letter - ${jobLabel}`,
       subject: jobLabel,
-      creator: "Personalized Job Placement Agent",
+      creator: "Job Agent",
     });
     document.setTextColor(23, 54, 93);
     document.setFont("helvetica", "bold");
@@ -926,14 +1206,11 @@ export default function App({ auth }) {
     <main className="app-shell">
       <header className="topbar">
         <div className="brand-block">
-          <span className="brand-mark">
-            <img src={jobAgentLogo} alt="Personalized Job Placement Agent logo" />
-          </span>
           <div>
             <p className="eyebrow brand-eyebrow">
               LangChain career assistant <SiLangchain aria-label="LangChain" />
             </p>
-            <h1>Personalized Job Placement Agent</h1>
+            <h1>Dashboard</h1>
           </div>
         </div>
         <div className="topbar-actions">
@@ -954,26 +1231,6 @@ export default function App({ auth }) {
             {busy === "health" ? <Loader2 className="spin" size={16} /> : <Activity size={16} />}
             Health
           </button>
-          {auth.enabled && !auth.isAuthenticated && (
-            <button
-              className="button"
-              type="button"
-              onClick={startLogin}
-            >
-              <Auth0Logo size={15} />
-              Log in
-            </button>
-          )}
-          {auth.enabled && auth.isAuthenticated && (
-            <button
-              className="button secondary"
-              type="button"
-              onClick={() => auth.logout({ logoutParams: { returnTo: window.location.origin } })}
-            >
-              <KeyRound size={16} />
-              Log out
-            </button>
-          )}
         </div>
       </header>
 
@@ -1189,78 +1446,52 @@ export default function App({ auth }) {
             </figure>
           </div>
 
-          <section className={`chat-panel panel${chatExpanded ? " expanded" : " collapsed"}`}>
+          <section className="chat-panel panel expanded dashboard-agent-chat">
             <div className="panel-header">
               <div>
                 <p className="eyebrow">Primary agent surface</p>
-                <h2>Conversation</h2>
+                <h2>Agent Conversation</h2>
               </div>
               <div className="chat-header-actions">
                 <span className="status-pill mono">
                   <Workflow size={14} />
-                  {messages.length} message{messages.length === 1 ? "" : "s"}
+                  {isChatWorking
+                    ? `${chatPendingCount} response${chatPendingCount === 1 ? "" : "s"} in progress`
+                    : `${messages.length} message${messages.length === 1 ? "" : "s"}`}
                 </span>
-                <button
-                  className="button secondary chat-toggle"
-                  type="button"
-                  onClick={() => setChatExpanded((current) => !current)}
-                  aria-expanded={chatExpanded}
-                  aria-controls="conversation-content"
-                >
-                  {chatExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                  {chatExpanded ? "Collapse" : "Open chat"}
-                </button>
               </div>
             </div>
 
-            {chatExpanded && (
               <div id="conversation-content" className="chat-content">
-                <div className="quick-prompts">
-                  {quickPrompts.map((prompt) => (
-                    <button
-                      className="chip"
-                      type="button"
-                      key={prompt}
-                      onClick={() => setChatText(prompt)}
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-
                 <div
-                  className={`message-list${messages.length > 10 ? " scrollable" : ""}`}
+                  className="message-list dashboard-chat-thread scrollable"
                   aria-label="Conversation messages"
                 >
                   {messages.map((message) => (
-                    <article
-                      className={`message-row ${message.sender === "user" ? "from-user" : "from-agent"}`}
+                    <DashboardConversationMessage
                       key={message.id}
-                    >
-                      <span className="avatar" aria-hidden="true">
-                        {message.sender === "user" ? <User size={16} /> : <Bot size={16} />}
-                      </span>
-                      <div className="message-bubble">
-                        <div className="message-meta">
-                          <strong>{message.sender === "user" ? "You" : "Agent"}</strong>
-                          <span>{message.route}</span>
-                        </div>
-                        <p>{message.text}</p>
-                        {message.action === "login" && auth.enabled && !auth.isAuthenticated && (
-                          <button
-                            className="button chat-login-button"
-                            type="button"
-                            onClick={startLogin}
-                          >
-                            <Auth0Logo size={15} />
-                            Log in with Auth0
-                          </button>
-                        )}
-                      </div>
-                    </article>
+                      message={message}
+                      auth={auth}
+                      busy={busy}
+                      letterType={coverLetterType}
+                      onLetterTypeChange={setCoverLetterType}
+                      onLogin={startLogin}
+                      onSelectJob={(job) => handleSelectJob(job, true)}
+                      onSaveJob={handleSaveJob}
+                      onPrepareCoverLetter={(job) => handlePrepareCoverLetter(job, true)}
+                      onGenerateCoverLetter={(job, letterType) =>
+                        handleGenerateCoverLetter({ job, letterType })
+                      }
+                      jobForm={jobForm}
+                      onJobFormChange={(field, value) =>
+                        setJobForm((current) => ({ ...current, [field]: value }))
+                      }
+                      onSearchJobs={() => handleSearchJobs({ announceInChat: true })}
+                      onUploadResume={openResumePicker}
+                    />
                   ))}
 
-                  {isWorking && (
+                  {isChatWorking && (
                     <article className="message-row from-agent" aria-live="polite">
                       <span className="avatar" aria-hidden="true">
                         <Bot size={16} />
@@ -1268,7 +1499,7 @@ export default function App({ auth }) {
                       <div className="message-bubble">
                         <div className="message-meta">
                           <strong>Agent</strong>
-                          <span>{busyLabel}</span>
+                          <span>Thinking…</span>
                         </div>
                         <div className="typing-indicator" aria-label="Agent is working">
                           <span></span>
@@ -1291,24 +1522,32 @@ export default function App({ auth }) {
                   <textarea
                     value={chatText}
                     onChange={(event) => setChatText(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        handleSendChat();
+                      }
+                    }}
                     placeholder="Ask for jobs, paste resume context, or request a cover letter"
+                    rows={1}
                   />
                   <button
                     className="icon-button ghost"
                     type="button"
                     onClick={openResumePicker}
-                    disabled={isWorking}
                     title="Attach resume (PDF, DOCX, TXT)"
                     aria-label="Attach resume"
                   >
                     <Paperclip size={18} />
                   </button>
-                  <button className="icon-button send" type="submit" disabled={isWorking} title="Send">
-                    {isWorking ? <Loader2 className="spin" size={19} /> : <Send size={19} />}
+                  <button className="icon-button send" type="submit" title="Send">
+                    <Send size={19} />
                   </button>
                 </form>
+                <p className="dashboard-chat-hint">
+                  The conversation stays available while other dashboard tools run · Enter to send · Shift+Enter for a new line
+                </p>
               </div>
-            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -1403,11 +1642,11 @@ export default function App({ auth }) {
             )}
           </section>
 
-          <section className="panel cover-panel">
+          <section className="panel cover-panel" ref={coverPanelRef}>
             <div className="panel-header compact">
               <div>
-                <p className="eyebrow">Generated output</p>
-                <h2>Cover Letter</h2>
+                <p className="eyebrow">Choose type, then generate</p>
+                <h2>Cover Letter Studio</h2>
               </div>
               <div className="cover-actions">
                 <button
@@ -1432,14 +1671,49 @@ export default function App({ auth }) {
                 </button>
               </div>
             </div>
-            {coverLetter ? (
-              <pre>{coverLetter}</pre>
+            {selectedJob ? (
+              <div className="cover-builder">
+                <div className="cover-builder-job">
+                  <span>Writing for</span>
+                  <strong>{selectedJob.title}</strong>
+                  <small>{selectedJob.company} · {selectedJob.location}</small>
+                </div>
+                <div className="cover-type-options" role="radiogroup" aria-label="Cover letter type">
+                  {coverLetterTypes.map((type) => (
+                    <button
+                      key={type.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={coverLetterType === type.id}
+                      className={`cover-type-option${coverLetterType === type.id ? " active" : ""}`}
+                      onClick={() => setCoverLetterType(type.id)}
+                    >
+                      <strong>{type.label}</strong>
+                      <span>{type.description}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  className="button full"
+                  type="button"
+                  disabled={isWorking}
+                  onClick={() =>
+                    handleGenerateCoverLetter({ job: selectedJob, letterType: coverLetterType })
+                  }
+                >
+                  {busy === "cover" ? <Loader2 className="spin" size={16} /> : <Mail size={16} />}
+                  {busy === "cover"
+                    ? "Writing letter…"
+                    : `Generate ${coverLetterTypes.find((type) => type.id === coverLetterType)?.label || "Application"} letter`}
+                </button>
+              </div>
             ) : (
               <div className="empty-state small">
                 <Mail size={22} />
-                <p>Select a job and generate a draft.</p>
+                <p>Select a job to choose the letter type.</p>
               </div>
             )}
+            {coverLetter && <pre>{coverLetter}</pre>}
           </section>
 
           <section className="panel activity-panel">
@@ -1523,23 +1797,27 @@ export default function App({ auth }) {
                     <button
                       className="button secondary"
                       type="button"
-                      onClick={() => handleSelectJob(job)}
-                      disabled={isWorking}
+                      onClick={() => handleSelectJob(job, true)}
                     >
                       <CheckCircle2 size={16} />
                       Select
                     </button>
                     <button
+                      className="button secondary"
+                      type="button"
+                      onClick={() => handleSaveJob(job)}
+                      disabled={isWorking}
+                      title="Save to the application tracker"
+                    >
+                      <BookmarkPlus size={16} />
+                      Save
+                    </button>
+                    <button
                       className="button"
                       type="button"
-                      onClick={() => handleGenerateCoverLetter({ job })}
-                      disabled={isWorking}
+                      onClick={() => handlePrepareCoverLetter(job)}
                     >
-                      {busy === "cover" && coverJobId === job.id ? (
-                        <Loader2 className="spin" size={16} />
-                      ) : (
-                        <Mail size={16} />
-                      )}
+                      <Mail size={16} />
                       Cover Letter
                     </button>
                   </div>
@@ -1586,6 +1864,14 @@ export default function App({ auth }) {
             <figcaption>{lightbox.title}</figcaption>
           </figure>
         </div>
+      )}
+      {pendingPdf && (
+        <MemoryChoiceDialog
+          fileName={pendingPdf.name}
+          onCancel={() => setPendingPdf(null)}
+          onKeep={() => resolvePdfMemoryChoice(false)}
+          onClear={() => resolvePdfMemoryChoice(true)}
+        />
       )}
     </main>
   );

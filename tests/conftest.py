@@ -4,6 +4,19 @@ from app.core.config import settings
 
 
 @pytest.fixture(autouse=True)
+def isolate_database(monkeypatch, tmp_path):
+    """Point persistence at a fresh temp SQLite file per test and keep the
+    saved-search scheduler off so nothing runs in the background."""
+    from app.db import database
+
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{tmp_path / 'test.db'}")
+    monkeypatch.setattr(settings, "scheduler_enabled", False)
+    database.reset()
+    yield
+    database.reset()
+
+
+@pytest.fixture(autouse=True)
 def disable_auth0(monkeypatch):
     """Tests exercise endpoints without bearer tokens, so run with auth disabled
     even when AUTH0_DOMAIN/AUTH0_AUDIENCE are set in the local .env."""

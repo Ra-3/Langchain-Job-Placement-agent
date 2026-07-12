@@ -255,6 +255,7 @@ export const api = {
     const form = new FormData();
     form.append("file", payload.file);
     if (payload.sessionId) form.append("session_id", payload.sessionId);
+    form.append("clear_memory", String(Boolean(payload.clearMemory)));
     const response = await requestMultipart("/resume/upload", form, token);
     return adaptResumeUpload(response);
   },
@@ -266,6 +267,7 @@ export const api = {
         resume_text: payload.resumeText,
         target_role: payload.targetRole,
         jobs: payload.jobs,
+        analysis_type: payload.analysisType || null,
       },
       token,
     );
@@ -279,6 +281,7 @@ export const api = {
         job: payload.job,
         resume_text: payload.resumeText,
         tone: payload.tone || "professional",
+        letter_type: payload.letterType || "application",
       },
       token,
     );
@@ -287,6 +290,66 @@ export const api = {
   async resetMemory(sessionId, token) {
     return requestJson(`/sessions/${encodeURIComponent(sessionId)}/memory`, undefined, token, "DELETE");
   },
+
+  // ---- Personal: permanent profile -------------------------------------
+  getProfile: (token) => requestJson("/profile", undefined, token, "GET"),
+  updateProfile: (patch, token) => requestJson("/profile", patch, token, "PUT"),
+
+  // ---- Personal: resume versions ----------------------------------------
+  listResumes: (token) => requestJson("/resumes", undefined, token, "GET"),
+  setMasterResume: (payload, token) => requestJson("/resumes/master", payload, token, "PUT"),
+  createResumeVersion: (payload, token) => requestJson("/resumes", payload, token),
+  getResumeVersion: (id, token) => requestJson(`/resumes/${id}`, undefined, token, "GET"),
+  updateResumeVersion: (id, patch, token) => requestJson(`/resumes/${id}`, patch, token, "PATCH"),
+  deleteResumeVersion: (id, token) => requestJson(`/resumes/${id}`, undefined, token, "DELETE"),
+  tailorResume: (payload, token) => requestJson("/resumes/tailor", payload, token),
+
+  // ---- Personal: application tracker ------------------------------------
+  getBoard: (token) => requestJson("/applications/board", undefined, token, "GET"),
+  listApplications: (status, token) =>
+    requestJson(`/applications${status ? `?status=${encodeURIComponent(status)}` : ""}`, undefined, token, "GET"),
+  createApplication: (payload, token) => requestJson("/applications", payload, token),
+  getApplication: (id, token) => requestJson(`/applications/${id}`, undefined, token, "GET"),
+  updateApplication: (id, patch, token) => requestJson(`/applications/${id}`, patch, token, "PATCH"),
+  deleteApplication: (id, token) => requestJson(`/applications/${id}`, undefined, token, "DELETE"),
+  generateAsset: (id, kind, token, tone) =>
+    requestJson(`/applications/${id}/generate`, { kind, tone }, token),
+  staleApplications: (days, token) =>
+    requestJson(`/applications/stale?days=${days || 7}`, undefined, token, "GET"),
+
+  // ---- Personal: saved searches + digest ---------------------------------
+  listSearches: (token) => requestJson("/searches", undefined, token, "GET"),
+  createSearch: (payload, token) => requestJson("/searches", payload, token),
+  updateSearch: (id, patch, token) => requestJson(`/searches/${id}`, patch, token, "PATCH"),
+  deleteSearch: (id, token) => requestJson(`/searches/${id}`, undefined, token, "DELETE"),
+  runSearch: (id, token) => requestJson(`/searches/${id}/run`, {}, token),
+  getDigest: (token) => requestJson("/digest", undefined, token, "GET"),
+  reviewDigestItem: (id, token) => requestJson(`/digest/${id}/review`, {}, token),
+  reviewAllDigest: (token) => requestJson("/digest/review-all", {}, token),
+  saveDigestItem: (id, token) => requestJson(`/digest/${id}/save`, {}, token),
+
+  // ---- Personal: reminders + achievements ---------------------------------
+  listReminders: (token, includeDone = false) =>
+    requestJson(`/reminders?include_done=${includeDone}`, undefined, token, "GET"),
+  createReminder: (payload, token) => requestJson("/reminders", payload, token),
+  updateReminder: (id, patch, token) => requestJson(`/reminders/${id}`, patch, token, "PATCH"),
+  deleteReminder: (id, token) => requestJson(`/reminders/${id}`, undefined, token, "DELETE"),
+  async downloadReminderIcs(id, token) {
+    const response = await fetch(`${API_BASE_URL}/reminders/${id}/ics`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new Error(`Calendar export failed with ${response.status}`);
+    return response.blob();
+  },
+  listAchievements: (token) => requestJson("/achievements", undefined, token, "GET"),
+  createAchievement: (payload, token) => requestJson("/achievements", payload, token),
+  updateAchievement: (id, patch, token) => requestJson(`/achievements/${id}`, patch, token, "PATCH"),
+  deleteAchievement: (id, token) => requestJson(`/achievements/${id}`, undefined, token, "DELETE"),
+
+  // ---- Personal: privacy ----------------------------------------------------
+  getPrivacy: (token) => requestJson("/privacy", undefined, token, "GET"),
+  updatePrivacySettings: (patch, token) => requestJson("/privacy/settings", patch, token, "PUT"),
+  deleteAllData: (token) => requestJson("/privacy/data", undefined, token, "DELETE"),
   async checkHealth(token) {
     const response = await requestJson("/health", undefined, token, "GET");
     return {

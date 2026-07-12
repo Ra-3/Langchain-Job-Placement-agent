@@ -26,8 +26,10 @@ from app.services.agent_service import (
     analyze_resume,
     generate_cover_letter,
 )
+from app.api.personal_routes import personal_router
 
 api_router = APIRouter(tags=["agent"])
+api_router.include_router(personal_router)
 
 
 @api_router.get("/health", response_model=HealthResponse, tags=["health"])
@@ -81,10 +83,16 @@ async def job_search_endpoint(request: JobSearchRequest, _claims: dict = Depends
 async def resume_upload_endpoint(
     file: UploadFile = File(...),
     session_id: str | None = Form(None),
+    clear_memory: bool = Form(False),
     _claims: dict = Depends(require_auth),
 ):
     content = await file.read()
-    return await extract_resume_upload(session_id, file.filename or "resume", content)
+    return await extract_resume_upload(
+        session_id,
+        file.filename or "resume",
+        content,
+        clear_memory=clear_memory,
+    )
 
 
 @api_router.post("/resume/analyze", response_model=ResumeAnalysisResponse)

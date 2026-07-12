@@ -35,18 +35,22 @@ from app.clients.langchain_client import stream_career_advice_with_langchain
 from app.clients.langchain_client import generate_resume_insights_with_langchain
 from app.clients.langchain_client import generate_cover_letter_with_langchain
 from app.clients.langchain_client import infer_chat_intent_with_langchain
+from app.services import memory_service, privacy_service, profile_service
 
 
 logger = logging.getLogger(__name__)
 
 
 class SessionStore:
-    """Thread-safe, size-bounded short-term memory.
+    """Thread-safe, size-bounded short-term memory, mirrored to the database.
 
     FastAPI runs sync handlers in a threadpool, so concurrent requests can
     mutate the same session dict; a lock keeps reads/writes consistent. The
     store also evicts the least-recently-used session once MAX_SESSIONS is
     reached so a long-running server does not grow without limit.
+
+    Sessions are persisted via memory_service: a cache miss re-hydrates from
+    the database, so a backend restart no longer loses the conversation.
     """
 
     MAX_SESSIONS = 500
@@ -60,17 +64,27 @@ class SessionStore:
         with self._lock:
             context = self._store.get(key)
             if context is None:
-                context = {}
+                context = memory_service.load_session(key) or {}
                 self._store[key] = context
             self._store.move_to_end(key)
             while len(self._store) > self.MAX_SESSIONS:
                 self._store.popitem(last=False)
             return context
 
+    def persist(self, session_id: str | None) -> None:
+        """Write the session's serializable facts through to the database."""
+        key = session_id or "default"
+        with self._lock:
+            context = self._store.get(key)
+            snapshot = dict(context) if context else None
+        if snapshot:
+            memory_service.save_session(key, snapshot)
+
     def reset(self, session_id: str | None) -> None:
         key = session_id or "default"
         with self._lock:
             self._store.pop(key, None)
+        memory_service.delete_session(key)
 
     # Dict-style helpers so existing call sites keep working.
     def setdefault(self, session_id: str, default: dict[str, Any]) -> dict[str, Any]:
@@ -511,14 +525,54 @@ def _skill_gaps(extracted_skills: list[str], target_role: str | None, jobs: list
     return sorted(skill for skill in required if skill not in extracted_skills)
 
 
-def _fallback_resume_insights(resume_text: str, target_role: str | None, jobs: list[JobPosting]) -> dict[str, Any]:
+ANALYSIS_TYPE_LABELS = {
+    "ats": "ATS scan",
+    "keywords": "keyword match",
+    "formatting": "experience & formatting check",
+    "human": "recruiter-style review",
+}
+
+# Deterministic, mode-specific advice for when no LLM provider is reachable.
+_ANALYSIS_TYPE_SUGGESTIONS = {
+    "ats": [
+        "Use standard section headings (Experience, Skills, Education) so ATS parsers find them.",
+        "Mirror the exact keywords from the job description - ATS scoring counts literal matches.",
+        "Avoid tables, text boxes, and graphics; export a simple single-column PDF.",
+    ],
+    "keywords": [
+        "Work the missing keywords above into real bullet points - never as a hidden keyword list.",
+        "Use the posting's exact phrasing for skills you genuinely have (e.g. 'REST API' vs 'web services').",
+        "Repeat the highest-value skills in both your summary and your experience bullets.",
+    ],
+    "formatting": [
+        "Keep work history in reverse-chronological order with month + year on every role.",
+        "Explain any employment gap longer than three months in one honest line.",
+        "Stick to one column, standard fonts, and consistent bullets so software parses it cleanly.",
+    ],
+    "human": [
+        "Lead each role with your strongest, quantified achievement - recruiters skim the first bullet.",
+        "Tell one coherent career story: make it clear why each move led to the next.",
+        "Cut anything you could not defend in an interview; depth beats breadth for human readers.",
+    ],
+}
+
+
+def _fallback_resume_insights(
+    resume_text: str,
+    target_role: str | None,
+    jobs: list[JobPosting],
+    analysis_type: str | None = None,
+) -> dict[str, Any]:
     extracted = _extract_skills(resume_text)
     gaps = _skill_gaps(extracted, target_role, jobs)
-    suggestions = [
-        "Add measurable impact to your most relevant project bullets.",
-        "Name the frameworks, databases, cloud tools, and testing tools used in recent work.",
-        "Mirror high-priority job requirements with honest, evidence-backed resume bullets.",
-    ]
+    suggestions = _ANALYSIS_TYPE_SUGGESTIONS.get(
+        analysis_type or "",
+        [
+            "Add measurable impact to your most relevant project bullets.",
+            "Name the frameworks, databases, cloud tools, and testing tools used in recent work.",
+            "Mirror high-priority job requirements with honest, evidence-backed resume bullets.",
+        ],
+    )
     return {
         "extracted_skills": extracted,
         "skill_gaps": gaps,
@@ -532,8 +586,36 @@ def _fallback_cover_letter(
     job_description: str,
     resume_text: str,
     tone: str | None,
+    letter_type: str | None = "application",
 ) -> str:
     skills = ", ".join(_extract_skills(resume_text)[:5]) or "relevant technical experience"
+
+    if letter_type == "prospecting":
+        return (
+            "Dear Hiring Team,\n\n"
+            f"I am writing to express my strong interest in {company_name}. While I understand you may "
+            f"not have an open {job_title} position advertised right now, my background in {skills} is a "
+            "close fit for the work your team does, and I would love to be considered for current or "
+            "future openings.\n\n"
+            "I would welcome a short conversation about where someone with my experience could add value. "
+            "Could you point me to the right person to speak with?\n\n"
+            "Thank you for your time and consideration.\n\n"
+            "Sincerely,\nYour Candidate"
+        )
+
+    if letter_type == "networking":
+        return (
+            "Hello,\n\n"
+            f"I hope you are doing well. I am currently exploring {job_title} opportunities and "
+            f"{company_name} keeps coming up as a team doing exactly the kind of work I care about. "
+            f"My background is in {skills}.\n\n"
+            "I am not writing to ask for a job directly - I would really value fifteen minutes of your "
+            "perspective on the team and the field, and if you know anyone hiring for roles like this, "
+            "an introduction would mean a lot.\n\n"
+            "Thank you for any guidance you can share.\n\n"
+            "Warm regards,\nYour Candidate"
+        )
+
     return (
         "Dear Hiring Manager,\n\n"
         f"I am excited to apply for the {job_title} role at {company_name}. "
@@ -731,6 +813,7 @@ async def handle_chat(request: ChatRequest) -> ChatResponse:
     # The career-advice chain records its own turn via RunnableWithMessageHistory.
     if not context.pop("turn_recorded", False) and text and response.reply:
         _remember_turn(context, text, response.reply)
+    SESSION_MEMORY.persist(response.session_id)
     return response
 
 
@@ -1011,6 +1094,7 @@ async def stream_chat(request: ChatRequest) -> AsyncIterator[dict[str, Any]]:
             yield _event("token", {"text": collected})
         # The streaming path bypasses the history wrapper, so record here.
         _remember_turn(context, text, collected)
+        SESSION_MEMORY.persist(state["session_id"])
         response = ChatResponse(
             session_id=state["session_id"],
             reply=collected,
@@ -1025,6 +1109,7 @@ async def stream_chat(request: ChatRequest) -> AsyncIterator[dict[str, Any]]:
     response = await _CHAT_ROUTER.ainvoke(state)
     if not context.pop("turn_recorded", False) and text.strip() and response.reply:
         _remember_turn(context, text, response.reply)
+    SESSION_MEMORY.persist(state["session_id"])
     yield _event("meta", {"route": response.route, "session_id": response.session_id})
     yield _event("token", {"text": response.reply})
     yield _event("done", response.model_dump(mode="json"))
@@ -1082,6 +1167,7 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
         message = f"Found {len(filtered_jobs)} matching roles for {request.role}."
     else:
         message = "No matching roles found. Try a broader role or a different location."
+    SESSION_MEMORY.persist(session_id)
     return JobSearchResponse(
         session_id=session_id,
         query=request.role.title(),
@@ -1120,7 +1206,13 @@ def _extract_docx_text(data: bytes) -> str:
 
 
 @trace_workflow("resume-upload", trace_io=True)
-async def extract_resume_upload(session_id: str | None, filename: str, content: bytes) -> ResumeUploadResponse:
+async def extract_resume_upload(
+    session_id: str | None,
+    filename: str,
+    content: bytes,
+    *,
+    clear_memory: bool = False,
+) -> ResumeUploadResponse:
     started_at = time.perf_counter()
     session_id = session_id or "default"
     context = SESSION_MEMORY.get(session_id)
@@ -1174,10 +1266,19 @@ async def extract_resume_upload(session_id: str | None, filename: str, content: 
             "No text could be extracted. Scanned or image-only PDFs are not supported - export a text-based copy.",
         )
 
+    # Clear all prior facts and chat history only when the user explicitly
+    # requests a fresh context. Do it after extraction succeeds so an invalid
+    # or unreadable PDF cannot destroy the current session.
+    if extension == ".pdf" and clear_memory:
+        SESSION_MEMORY.reset(session_id)
+        context = SESSION_MEMORY.get(session_id)
+
     context["resume_text"] = resume_text
+    SESSION_MEMORY.persist(session_id)
+    memory_message = "Session memory cleared. " if extension == ".pdf" and clear_memory else ""
     return _respond(
         "success",
-        f"Extracted {len(resume_text)} characters from {filename}. Ready for analysis.",
+        f"{memory_message}Extracted {len(resume_text)} characters from {filename}. Ready for analysis.",
         resume_text=resume_text,
     )
 
@@ -1205,9 +1306,14 @@ async def analyze_resume(request: ResumeAnalysisRequest) -> ResumeAnalysisRespon
     inferred_role = request.target_role or context.get("role") or _extract_resume_role(resume_text)
     inferred_location = context.get("city") or context.get("location") or _extract_resume_location(resume_text)
     inferred_experience = context.get("experience") or _extract_experience(resume_text)
-    llm_result = await generate_resume_insights_with_langchain(resume_text, inferred_role)
+    analysis_type = request.analysis_type if request.analysis_type in ANALYSIS_TYPE_LABELS else None
+    # Respect the privacy setting: contact details can be stripped before the
+    # resume leaves the machine for an external LLM provider.
+    llm_result = await generate_resume_insights_with_langchain(
+        privacy_service.mask_for_llm(resume_text), inferred_role, analysis_type
+    )
     if not llm_result:
-        llm_result = _fallback_resume_insights(resume_text, inferred_role, jobs)
+        llm_result = _fallback_resume_insights(resume_text, inferred_role, jobs, analysis_type)
 
     extracted_skills = llm_result.get("extracted_skills", [])
     skill_gaps = llm_result.get("skill_gaps", [])
@@ -1225,12 +1331,29 @@ async def analyze_resume(request: ResumeAnalysisRequest) -> ResumeAnalysisRespon
     if inferred_experience:
         context["experience"] = inferred_experience
 
-    status = "success" if jobs else "needs_context"
-    message = (
-        "I extracted your resume skills and compared them against viewed jobs."
-        if jobs
-        else "I extracted your resume skills. Search jobs next so I can compare against real requirements."
+    # Feed the permanent profile (merge-only) and persist the session, so the
+    # analysis survives restarts and powers the tracker's match evidence.
+    profile_service.merge_resume_facts(
+        role=inferred_role,
+        location=inferred_location,
+        experience=inferred_experience,
+        skills=extracted_skills,
+        resume_text=resume_text,
     )
+    SESSION_MEMORY.persist(session_id)
+
+    status = "success" if jobs else "needs_context"
+    if analysis_type:
+        message = (
+            f"I ran a {ANALYSIS_TYPE_LABELS[analysis_type]} on your resume"
+            + (" against the jobs you viewed." if jobs else ". Search jobs next for a sharper comparison.")
+        )
+    else:
+        message = (
+            "I extracted your resume skills and compared them against viewed jobs."
+            if jobs
+            else "I extracted your resume skills. Search jobs next so I can compare against real requirements."
+        )
     return ResumeAnalysisResponse(
         session_id=session_id,
         extracted_skills=extracted_skills,
@@ -1278,17 +1401,22 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
             trace=_trace("/cover-letter/generate", "COVER_LETTER", status, started_at),
         )
 
+    letter_type = request.letter_type if request.letter_type in ("application", "prospecting", "networking") else "application"
     cover_letter = await generate_cover_letter_with_langchain(
         job_title,
         company_name,
         job_description,
-        resume_text,
+        privacy_service.mask_for_llm(resume_text),
         request.tone,
+        letter_type,
     )
     if not cover_letter:
-        cover_letter = _fallback_cover_letter(job_title, company_name, job_description, resume_text, request.tone)
+        cover_letter = _fallback_cover_letter(
+            job_title, company_name, job_description, resume_text, request.tone, letter_type
+        )
 
     context["selected_job"] = _posting_to_memory(job) if job else context.get("selected_job")
+    SESSION_MEMORY.persist(session_id)
 
     status = "success"
     return CoverLetterResponse(

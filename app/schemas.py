@@ -73,6 +73,10 @@ class ResumeAnalysisRequest(BaseModel):
     resume_text: str = Field(..., description="Full resume text pasted by the user")
     target_role: Optional[str] = None
     jobs: List[JobPosting] = []
+    analysis_type: Optional[str] = Field(
+        None,
+        description="Analysis mode: ats | keywords | formatting | human (default: full review)",
+    )
 
 
 class ResumeUploadResponse(BaseModel):
@@ -108,6 +112,10 @@ class CoverLetterRequest(BaseModel):
     resume_text: Optional[str] = None
     job: Optional[JobPosting] = None
     tone: Optional[str] = Field("professional", description="Desired tone for the cover letter")
+    letter_type: Optional[str] = Field(
+        "application",
+        description="Letter type: application (posted job) | prospecting (cold outreach) | networking (referral ask)",
+    )
 
 
 class CoverLetterResponse(BaseModel):
@@ -127,7 +135,7 @@ class MemoryResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     status: str = "ok"
-    service: str = "personalized-job-placement-agent"
+    service: str = "job-agent"
 
 
 try:

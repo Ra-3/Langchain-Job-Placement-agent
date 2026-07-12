@@ -6,21 +6,29 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 from app.api.routes import api_router
+from app.core.config import settings
 from app.core.observability import flush_langfuse
+from app.db.database import init_db
+from app.services.search_scheduler import start_scheduler, stop_scheduler
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Startup: nothing to warm up yet.
+    # Startup: create the local database (SQLite by default) and start the
+    # saved-search scheduler.
+    init_db()
+    if settings.scheduler_enabled:
+        start_scheduler()
     yield
-    # Shutdown: flush any queued Langfuse observations.
+    # Shutdown: stop the scheduler and flush any queued Langfuse observations.
+    stop_scheduler()
     flush_langfuse()
 
 
 app = FastAPI(
-    title="Personalized Job Placement Agent",
+    title="Job Agent",
     version="0.1.0",
-    description="FastAPI backend for a conversational job placement assistant.",
+    description="FastAPI backend for a conversational career assistant.",
     lifespan=lifespan,
 )
 

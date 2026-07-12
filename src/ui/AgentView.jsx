@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUpRight,
   Bot,
+  BookmarkPlus,
   Building2,
   CheckCircle2,
   Copy,
@@ -22,27 +23,60 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { useToast } from "./ToastProvider";
+import MemoryChoiceDialog from "./MemoryChoiceDialog";
 import jobAgentLogo from "../assets/job-agent-logo.svg";
+import { coverLetterTypes as LETTER_TYPES } from "../data/coverLetterTypes";
 
 const uuid = () =>
   globalThis.crypto?.randomUUID?.() ??
   `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-const suggestionCards = [
+const ROLE_OPTIONS = [
+  "Python Developer",
+  "Backend Developer",
+  "Full Stack Developer",
+  "Frontend Developer",
+  "Data Analyst",
+  "Data Engineer",
+  "AI/ML Engineer",
+  "DevOps Engineer",
+  "QA Engineer",
+  "Java Developer",
+];
+
+const LOCATION_OPTIONS = [
+  "Bengaluru",
+  "Mumbai",
+  "Pune",
+  "Hyderabad",
+  "Chennai",
+  "Delhi NCR",
+  "Kolkata",
+  "Remote",
+];
+
+const EXPERIENCE_OPTIONS = ["Fresher", "1 year", "2 years", "3 years", "4 years", "5 years", "7 years", "10+ years"];
+
+export const ANALYSIS_TYPES = [
   {
-    icon: "search",
-    title: "Find jobs",
-    prompt: "Find Python backend developer jobs in Bangalore, I have 3 years experience.",
+    id: "ats",
+    label: "ATS Scan",
+    desc: "How resume-screening software reads and scores you: keyword and skill coverage from the job description, so recruiters filtering hundreds of applications don't miss you.",
   },
   {
-    icon: "file",
-    title: "Analyze my resume",
-    prompt: "Analyze my resume against the jobs we found.",
+    id: "keywords",
+    label: "Keyword Match",
+    desc: "Compares your resume's words to the words in the job posting — a higher match means a more relevant resume.",
   },
   {
-    icon: "mail",
-    title: "Draft a cover letter",
-    prompt: "Write a cover letter for the first role.",
+    id: "formatting",
+    label: "Experience & Formatting",
+    desc: "Checks work-history order, dates, and education; spots gaps and layouts that break automated parsing.",
+  },
+  {
+    id: "human",
+    label: "Human Review",
+    desc: "Reads like a recruiter or hiring manager: achievements, relevant experience, and how well you tell your career story.",
   },
 ];
 
@@ -66,13 +100,19 @@ export default function AgentView({ auth }) {
       sender: "assistant",
       kind: "text",
       text:
-        "Hi! I'm your job placement assistant. Ask me to search for jobs, analyze your resume, or draft a cover letter — just chat naturally.",
+        "Hi! I'm your career assistant. Ask me to search for jobs, analyze your resume, or draft a cover letter — just chat naturally.",
     },
   ]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(null);
   const [token, setToken] = useState("");
   const [resumeText, setResumeText] = useState("");
+  const [pendingPdf, setPendingPdf] = useState(null);
+  // Guided-start selections: job criteria, analysis mode, cover-letter type.
+  const [jobCriteria, setJobCriteria] = useState({ role: "", location: "", experience: "" });
+  const [analysisType, setAnalysisType] = useState("");
+  const [letterType, setLetterType] = useState("");
+  const [lastJobs, setLastJobs] = useState([]);
   const fileInputRef = useRef(null);
   const endRef = useRef(null);
 
@@ -150,6 +190,8 @@ export default function AgentView({ auth }) {
       const accessToken = await getToken();
       const res = await api.sendChat({ sessionId, message: text }, accessToken);
 
+      if (Array.isArray(res.jobs) && res.jobs.length) setLastJobs(res.jobs);
+
       // Show the tool step the agent took (route), then the reply + rich result.
       const toolStep = routeToTool(res.route, res.status);
       pushAgent({
@@ -170,37 +212,24 @@ export default function AgentView({ auth }) {
     }
   };
 
-  const handleUpload = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-
+  const uploadResume = async (file, clearMemory = false) => {
     pushUser(`Attached resume: ${file.name}`);
     if (!ensureAuthed()) return;
 
     setBusy("upload");
     try {
       const accessToken = await getToken();
-      const res = await api.uploadResume({ sessionId, file }, accessToken);
+      const res = await api.uploadResume({ sessionId, file, clearMemory }, accessToken);
       if (res.resumeText) setResumeText(res.resumeText);
       pushAgent({ kind: "text", route: res.route, status: res.status, text: res.assistantMessage });
 
       if (res.status === "success") {
-        setBusy("analyze");
-        const analysis = await api.analyzeResume(
-          { sessionId, resumeText: res.resumeText },
-          accessToken,
-        );
+        // Let the user pick the analysis mode instead of auto-running one.
         pushAgent({
-          kind: "reply",
+          kind: "analysis-choice",
           route: "RESUME_ANALYSIS",
-          status: analysis.status,
-          text: analysis.assistantMessage,
-          toolStep:
-            analysis.status === "success"
-              ? "Analyzed resume vs. jobs"
-              : "Analyzed resume — search jobs to compare",
-          analysis: analysis.analysis,
+          status: "needs_input",
+          text: "Which analysis should I run on it?",
         });
       }
     } catch (error) {
@@ -210,14 +239,70 @@ export default function AgentView({ auth }) {
     }
   };
 
-  const handleCoverLetter = async (job) => {
+  const runAnalysis = async (type) => {
+    if (!resumeText) {
+      notify({ title: "Upload a resume first", intent: "warning" });
+      return;
+    }
+    const mode = ANALYSIS_TYPES.find((entry) => entry.id === type);
+    pushUser(`Run a ${mode ? mode.label : "resume"} analysis on my resume.`);
     if (!ensureAuthed()) return;
-    pushUser(`Write a cover letter for ${job.title} at ${job.company}.`);
+
+    setBusy("analyze");
+    try {
+      const accessToken = await getToken();
+      const analysis = await api.analyzeResume(
+        { sessionId, resumeText, analysisType: type },
+        accessToken,
+      );
+      pushAgent({
+        kind: "reply",
+        route: "RESUME_ANALYSIS",
+        status: analysis.status,
+        text: analysis.assistantMessage,
+        toolStep:
+          analysis.status === "success"
+            ? `${mode ? mode.label : "Resume analysis"} complete`
+            : `${mode ? mode.label : "Resume analysis"} — search jobs to compare`,
+        analysis: analysis.analysis,
+      });
+    } catch (error) {
+      pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleUpload = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    if (file.name.toLowerCase().endsWith(".pdf")) {
+      setPendingPdf(file);
+      return;
+    }
+
+    uploadResume(file);
+  };
+
+  const resolvePdfMemoryChoice = (clearMemory) => {
+    const file = pendingPdf;
+    setPendingPdf(null);
+    if (file) uploadResume(file, clearMemory);
+  };
+
+  const handleCoverLetter = async (job, type = "application") => {
+    if (!ensureAuthed()) return;
+    const style = LETTER_TYPES.find((entry) => entry.id === type);
+    pushUser(
+      `Write a ${style ? style.label.toLowerCase() : ""} cover letter for ${job.title} at ${job.company}.`,
+    );
     setBusy("cover");
     try {
       const accessToken = await getToken();
       const res = await api.generateCoverLetter(
-        { sessionId, job, resumeText },
+        { sessionId, job, resumeText, letterType: type },
         accessToken,
       );
       pushAgent({
@@ -227,7 +312,7 @@ export default function AgentView({ auth }) {
         text: res.assistantMessage,
         toolStep:
           res.status === "success"
-            ? `Drafted letter for ${job.company}`
+            ? `Drafted ${style ? style.label.toLowerCase() : ""} letter for ${job.company}`
             : `Couldn't draft letter for ${job.company}`,
         letter: res.letter,
         letterJob: job,
@@ -236,6 +321,43 @@ export default function AgentView({ auth }) {
       pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
     } finally {
       setBusy(null);
+    }
+  };
+
+  const promptCoverLetterType = (job) => {
+    setLetterType("");
+    pushUser(`Selected ${job.title} at ${job.company}.`);
+    pushAgent({
+      kind: "cover-choice",
+      route: "COVER_LETTER",
+      status: "needs_input",
+      text: "Which type of cover letter should I generate?",
+      job,
+    });
+  };
+
+  const submitJobSearch = () => {
+    const { role, location, experience } = jobCriteria;
+    if (!role || !location || !experience) return;
+    const experiencePhrase =
+      experience === "Fresher" ? "I'm a fresher" : `I have ${experience} of experience`;
+    handleSend(`Find ${role} jobs in ${location}, ${experiencePhrase}.`);
+  };
+
+  const handleSaveJob = async (job) => {
+    if (!ensureAuthed()) return;
+    try {
+      const accessToken = await getToken();
+      const res = await api.createApplication({ job, session_id: sessionId }, accessToken);
+      notify({
+        title: res.created ? "Saved to tracker" : "Already in your tracker",
+        description: res.created
+          ? `${job.title} at ${job.company} now has its own workspace in the Tracker tab.`
+          : "This job was saved earlier — open it from the Tracker tab.",
+        intent: "success",
+      });
+    } catch (error) {
+      notify({ title: "Could not save the job", description: error.message, intent: "danger" });
     }
   };
 
@@ -268,7 +390,7 @@ export default function AgentView({ auth }) {
     const margin = 54;
     const label = job ? `${job.title} at ${job.company}` : "Job Application";
 
-    doc.setProperties({ title: `Cover Letter - ${label}`, creator: "Job Placement Agent" });
+    doc.setProperties({ title: `Cover Letter - ${label}`, creator: "Job Agent" });
     doc.setTextColor(23, 54, 93);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(18);
@@ -303,14 +425,11 @@ export default function AgentView({ auth }) {
     <div className="agent-shell">
       <header className="agent-topbar">
         <div className="agent-brand">
-          <span className="agent-mark">
-            <img src={jobAgentLogo} alt="" aria-hidden="true" />
-          </span>
           <div>
             <p className="agent-eyebrow">
               <Sparkles size={13} /> AI Agent
             </p>
-            <h1>Job Placement Assistant</h1>
+            <h1>Agent Chat</h1>
           </div>
         </div>
         <button className="button secondary" type="button" onClick={resetSession} disabled={isWorking}>
@@ -327,33 +446,154 @@ export default function AgentView({ auth }) {
             </span>
             <h2 className="agent-hero-title">How can I help with your job search?</h2>
             <p className="agent-hero-sub">
-              I can search live job listings, analyze your resume for skill gaps, and write
-              tailored cover letters — all through chat.
+              Pick your criteria below, or just type in the box — I can search live job
+              listings, analyze your resume, and write tailored cover letters.
             </p>
             <div className="agent-hero-cards">
-              {suggestionCards.map((card) => (
-                <button
-                  key={card.title}
-                  type="button"
-                  className="agent-hero-card"
-                  onClick={() => handleSend(card.prompt)}
-                >
+              {/* 1 — Job search criteria */}
+              <div className="agent-hero-card form">
+                <div className="agent-hero-card-head">
                   <span className="agent-hero-card-icon">
-                    {card.icon === "search" ? (
-                      <Search size={17} />
-                    ) : card.icon === "file" ? (
-                      <FileText size={17} />
-                    ) : (
-                      <Mail size={17} />
-                    )}
+                    <Search size={17} />
                   </span>
-                  <span className="agent-hero-card-body">
-                    <strong>{card.title}</strong>
-                    <span>{card.prompt}</span>
-                  </span>
-                  <ArrowUpRight size={15} className="agent-hero-card-arrow" />
+                  <strong>Find jobs</strong>
+                </div>
+                <label className="agent-hero-field">
+                  Job role
+                  <select
+                    value={jobCriteria.role}
+                    onChange={(e) => setJobCriteria((c) => ({ ...c, role: e.target.value }))}
+                  >
+                    <option value="">Select a role…</option>
+                    {ROLE_OPTIONS.map((role) => (
+                      <option key={role} value={role}>{role}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="agent-hero-field">
+                  Location
+                  <select
+                    value={jobCriteria.location}
+                    onChange={(e) => setJobCriteria((c) => ({ ...c, location: e.target.value }))}
+                  >
+                    <option value="">Select a location…</option>
+                    {LOCATION_OPTIONS.map((location) => (
+                      <option key={location} value={location}>{location}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="agent-hero-field">
+                  Experience
+                  <select
+                    value={jobCriteria.experience}
+                    onChange={(e) => setJobCriteria((c) => ({ ...c, experience: e.target.value }))}
+                  >
+                    <option value="">Select experience…</option>
+                    {EXPERIENCE_OPTIONS.map((experience) => (
+                      <option key={experience} value={experience}>{experience}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="button full agent-hero-send"
+                  type="button"
+                  disabled={
+                    isWorking ||
+                    !jobCriteria.role ||
+                    !jobCriteria.location ||
+                    !jobCriteria.experience
+                  }
+                  onClick={submitJobSearch}
+                >
+                  <Send size={14} /> Search jobs
                 </button>
-              ))}
+              </div>
+
+              {/* 2 — Resume analysis (locked until a resume is uploaded) */}
+              <div className={`agent-hero-card form${resumeText ? "" : " locked"}`}>
+                <div className="agent-hero-card-head">
+                  <span className="agent-hero-card-icon">
+                    <FileText size={17} />
+                  </span>
+                  <strong>Analyze my resume</strong>
+                </div>
+                {!resumeText && (
+                  <button
+                    className="button secondary tiny agent-hero-unlock"
+                    type="button"
+                    disabled={isWorking}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Paperclip size={13} /> Upload a resume to unlock
+                  </button>
+                )}
+                <div className="agent-type-list">
+                  {ANALYSIS_TYPES.map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      className={`agent-type-chip${analysisType === mode.id ? " active" : ""}`}
+                      disabled={!resumeText}
+                      title={mode.desc}
+                      onClick={() => setAnalysisType(mode.id)}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="agent-hero-note">
+                  {analysisType
+                    ? ANALYSIS_TYPES.find((mode) => mode.id === analysisType)?.desc
+                    : "Choose how I should read it: like screening software, a keyword scanner, a format checker, or a human recruiter."}
+                </p>
+                <button
+                  className="button full agent-hero-send"
+                  type="button"
+                  disabled={isWorking || !resumeText || !analysisType}
+                  onClick={() => runAnalysis(analysisType)}
+                >
+                  <Send size={14} /> Analyze my resume
+                </button>
+              </div>
+
+              {/* 3 — Cover letter (locked until resume + jobs exist) */}
+              <div
+                className={`agent-hero-card form${resumeText && lastJobs.length ? "" : " locked"}`}
+              >
+                <div className="agent-hero-card-head">
+                  <span className="agent-hero-card-icon">
+                    <Mail size={17} />
+                  </span>
+                  <strong>Draft a cover letter</strong>
+                </div>
+                <div className="agent-type-list">
+                  {LETTER_TYPES.map((style) => (
+                    <button
+                      key={style.id}
+                      type="button"
+                      className={`agent-type-chip${letterType === style.id ? " active" : ""}`}
+                      disabled={!resumeText || !lastJobs.length}
+                      title={style.description}
+                      onClick={() => setLetterType(style.id)}
+                    >
+                      {style.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="agent-hero-note">
+                  {letterType
+                    ? LETTER_TYPES.find((style) => style.id === letterType)?.description
+                    : "Upload a resume and search jobs first, then pick the letter type: application, prospecting, or networking."}
+                </p>
+                <button
+                  className="button full agent-hero-send"
+                  type="button"
+                  disabled={isWorking || !resumeText || !lastJobs.length || !letterType}
+                  onClick={() => handleCoverLetter(lastJobs[0], letterType)}
+                >
+                  <Send size={14} /> Write the letter
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -364,9 +604,14 @@ export default function AgentView({ auth }) {
                 message={m}
                 auth={auth}
                 onLogin={startLogin}
-                onCoverLetter={handleCoverLetter}
+                onSelectJob={promptCoverLetterType}
+                onGenerateCoverLetter={handleCoverLetter}
+                letterType={letterType}
+                onLetterTypeChange={setLetterType}
+                onSaveJob={handleSaveJob}
                 onCopyLetter={copyLetter}
                 onDownloadLetter={downloadLetterPdf}
+                onRunAnalysis={runAnalysis}
                 busy={busy}
               />
             ))}
@@ -439,6 +684,14 @@ export default function AgentView({ auth }) {
         style={{ display: "none" }}
         onChange={handleUpload}
       />
+      {pendingPdf && (
+        <MemoryChoiceDialog
+          fileName={pendingPdf.name}
+          onCancel={() => setPendingPdf(null)}
+          onKeep={() => resolvePdfMemoryChoice(false)}
+          onClear={() => resolvePdfMemoryChoice(true)}
+        />
+      )}
     </div>
   );
 }
@@ -486,7 +739,20 @@ function ToolStep({ step, status }) {
   );
 }
 
-function MessageBubble({ message, auth, onLogin, onCoverLetter, onCopyLetter, onDownloadLetter, busy }) {
+function MessageBubble({
+  message,
+  auth,
+  onLogin,
+  onSelectJob,
+  onGenerateCoverLetter,
+  letterType,
+  onLetterTypeChange,
+  onSaveJob,
+  onCopyLetter,
+  onDownloadLetter,
+  onRunAnalysis,
+  busy,
+}) {
   const isUser = message.sender === "user";
   return (
     <div className={`agent-msg ${isUser ? "from-user" : "from-agent"}`}>
@@ -497,6 +763,48 @@ function MessageBubble({ message, auth, onLogin, onCoverLetter, onCopyLetter, on
         )}
 
         {message.text && <p className="agent-text">{message.text}</p>}
+
+        {message.kind === "analysis-choice" && (
+          <div className="agent-type-list in-chat">
+            {ANALYSIS_TYPES.map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                className="agent-type-chip"
+                disabled={busy !== null}
+                title={mode.desc}
+                onClick={() => onRunAnalysis(mode.id)}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {message.kind === "cover-choice" && message.job && (
+          <div className="agent-cover-choice">
+            <div className="agent-type-list in-chat" role="radiogroup" aria-label="Cover letter type">
+              {LETTER_TYPES.map((type) => (
+                <button
+                  key={type.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={letterType === type.id}
+                  className={`agent-type-chip${letterType === type.id ? " active" : ""}`}
+                  disabled={busy !== null}
+                  title={type.description}
+                  onClick={() => {
+                    onLetterTypeChange(type.id);
+                    onGenerateCoverLetter(message.job, type.id);
+                  }}
+                >
+                  {type.label}
+                </button>
+              ))}
+            </div>
+            <small>Choose one type to generate the letter immediately.</small>
+          </div>
+        )}
 
         {message.action === "login" && auth.enabled && !auth.isAuthenticated && (
           <button className="button agent-inline-login" type="button" onClick={onLogin}>
@@ -545,11 +853,21 @@ function MessageBubble({ message, auth, onLogin, onCoverLetter, onCopyLetter, on
                   <button
                     className="button secondary tiny"
                     type="button"
-                    onClick={() => onCoverLetter(job)}
+                    onClick={() => onSaveJob(job)}
+                    disabled={busy !== null}
+                    title="Save to the application tracker"
+                  >
+                    <BookmarkPlus size={14} />
+                    Save
+                  </button>
+                  <button
+                    className="button secondary tiny"
+                    type="button"
+                    onClick={() => onSelectJob(job)}
                     disabled={busy !== null}
                   >
-                    <Mail size={14} />
-                    Cover letter
+                    <CheckCircle2 size={14} />
+                    Select
                   </button>
                 </div>
               </article>

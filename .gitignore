@@ -7,6 +7,11 @@ __pycache__/
 .DS_Store
 node_modules/
 
+# Local persistence (SQLite) - personal data stays out of git
+data/
+*.sqlite3
+jobagent.db
+
 # C extensions
 *.so
 

@@ -65,8 +65,21 @@ class ResumeInsights(BaseModel):
     improvement_suggestions: List[str] = Field(default_factory=list)
 
 
+class InterviewPrep(BaseModel):
+    """Structured output for the interview-preparation chain."""
+
+    technical_questions: List[str] = Field(default_factory=list)
+    behavioral_questions: List[str] = Field(default_factory=list)
+    questions_to_ask: List[str] = Field(default_factory=list)
+    star_stories: List[str] = Field(
+        default_factory=list,
+        description="STAR stories grounded ONLY in the candidate's real resume/achievements",
+    )
+
+
 _INTENT_PARSER = PydanticOutputParser(pydantic_object=ChatIntent)
 _RESUME_PARSER = PydanticOutputParser(pydantic_object=ResumeInsights)
+_INTERVIEW_PARSER = PydanticOutputParser(pydantic_object=InterviewPrep)
 
 
 def _langfuse_config() -> Dict[str, Any]:
@@ -213,12 +226,17 @@ async def infer_chat_intent_with_langchain(
 
 
 async def generate_resume_insights_with_langchain(
-    resume_text: str, target_role: Optional[str] = None
+    resume_text: str,
+    target_role: Optional[str] = None,
+    analysis_type: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     result = await _structured(
         prompts.RESUME_INSIGHTS_SYSTEM,
         prompts.RESUME_INSIGHTS_USER,
         {
+            "analysis_focus": prompts.RESUME_ANALYSIS_FOCUS.get(
+                analysis_type or "", prompts.RESUME_ANALYSIS_FOCUS_DEFAULT
+            ),
             "target_role": target_role or "unspecified",
             "resume_text": resume_text,
         },
@@ -347,15 +365,90 @@ async def generate_cover_letter_with_langchain(
     job_description: str,
     resume_text: str,
     tone: Optional[str] = "professional",
+    letter_type: Optional[str] = "application",
 ) -> Optional[str]:
     return await _complete(
         prompts.COVER_LETTER_SYSTEM,
         prompts.COVER_LETTER_USER.format(
             tone=tone or "professional",
+            letter_style=prompts.COVER_LETTER_STYLES.get(
+                letter_type or "application", prompts.COVER_LETTER_STYLES["application"]
+            ),
             job_title=job_title,
             company_name=company_name,
             job_description=job_description,
             resume_text=resume_text,
         ),
         temperature=0.7,
+    )
+
+
+async def tailor_resume_with_langchain(
+    job_title: str,
+    company_name: str,
+    job_description: str,
+    resume_text: str,
+) -> Optional[str]:
+    """Reword/reorder the master resume for one job. The system prompt forbids
+    inventing experience; the caller shows a diff and requires user approval."""
+    return await _complete(
+        prompts.TAILOR_RESUME_SYSTEM,
+        prompts.TAILOR_RESUME_USER.format(
+            job_title=job_title,
+            company_name=company_name,
+            job_description=job_description,
+            resume_text=resume_text,
+        ),
+        temperature=0.3,
+    )
+
+
+async def generate_interview_prep_with_langchain(
+    job_title: str,
+    company_name: str,
+    job_description: str,
+    resume_text: str,
+    achievements: str,
+) -> Optional[Dict[str, Any]]:
+    result = await _structured(
+        prompts.INTERVIEW_PREP_SYSTEM,
+        prompts.INTERVIEW_PREP_USER,
+        {
+            "job_title": job_title,
+            "company_name": company_name,
+            "job_description": job_description,
+            "resume_text": resume_text,
+            "achievements": achievements or "none recorded",
+        },
+        _INTERVIEW_PARSER,
+    )
+    return result.model_dump() if isinstance(result, InterviewPrep) else None
+
+
+async def generate_company_research_with_langchain(
+    job_title: str, company_name: str, job_description: str
+) -> Optional[str]:
+    return await _complete(
+        prompts.COMPANY_RESEARCH_SYSTEM,
+        prompts.COMPANY_RESEARCH_USER.format(
+            job_title=job_title,
+            company_name=company_name,
+            job_description=job_description,
+        ),
+        temperature=0.4,
+    )
+
+
+async def generate_followup_email_with_langchain(
+    job_title: str, company_name: str, applied_date: str, context: str
+) -> Optional[str]:
+    return await _complete(
+        prompts.FOLLOWUP_EMAIL_SYSTEM,
+        prompts.FOLLOWUP_EMAIL_USER.format(
+            job_title=job_title,
+            company_name=company_name,
+            applied_date=applied_date,
+            context=context or "no extra context",
+        ),
+        temperature=0.6,
     )
