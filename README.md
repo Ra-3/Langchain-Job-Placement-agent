@@ -137,4 +137,4 @@ The suite covers chat routing and memory, job search, resume analysis, PDF/DOCX/
 
 ---
 
-Powered by Rahul, Ganesh, Priyesh and Aditya :)
+Powered by Rahul :)

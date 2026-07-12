@@ -1560,8 +1560,7 @@ export default function App({ auth }) {
           <img src={jobAgentLogo} alt="" />
         </span>
         <p>
-          Powered by <strong>Rahul</strong>, <strong>Ganesh</strong>, <strong>Priyesh</strong> and{" "}
-          <strong>Aditya</strong> :)
+          Powered by <strong>Rahul</strong> :)
         </p>
       </footer>
 
