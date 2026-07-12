@@ -1,0 +1,36 @@
+import pytest
+
+from app.core.config import settings
+
+
+@pytest.fixture(autouse=True)
+def disable_auth0(monkeypatch):
+    """Tests exercise endpoints without bearer tokens, so run with auth disabled
+    even when AUTH0_DOMAIN/AUTH0_AUDIENCE are set in the local .env."""
+    monkeypatch.setattr(settings, "auth0_domain", None)
+    monkeypatch.setattr(settings, "auth0_audience", None)
+
+
+@pytest.fixture(autouse=True)
+def disable_langfuse(monkeypatch):
+    """Keep tests deterministic and offline: use the plain OpenAI client instead
+    of the Langfuse drop-in, and avoid exporting test traces to the real project."""
+    monkeypatch.setattr(settings, "langfuse_public_key", None)
+    monkeypatch.setattr(settings, "langfuse_secret_key", None)
+
+
+@pytest.fixture(autouse=True)
+def isolate_agent_state(monkeypatch):
+    """Reset shared module state between tests so the injected job catalog and
+    per-session memory from one test never leak into the next."""
+    from app.services import agent_service
+
+    agent_service.SESSION_MEMORY.clear()
+    agent_service.JOB_CATALOG[:] = []
+    # Disable the live provider by default; the sample-data fallback then makes
+    # searches deterministic. Tests that need the true 'no results' path can
+    # re-enable and mock SerpAPI explicitly.
+    monkeypatch.setattr(settings, "serpapi_api_key", None)
+    yield
+    agent_service.SESSION_MEMORY.clear()
+    agent_service.JOB_CATALOG[:] = []

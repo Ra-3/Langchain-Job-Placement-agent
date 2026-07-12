@@ -1,0 +1,37 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="jobTile" x1="8" y1="5" x2="58" y2="61" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6598FF"/>
+      <stop offset="0.48" stop-color="#3157E8"/>
+      <stop offset="1" stop-color="#142F9B"/>
+    </linearGradient>
+    <linearGradient id="caseFace" x1="18" y1="24" x2="48" y2="49" gradientUnits="userSpaceOnUse">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#DCEBFF"/>
+    </linearGradient>
+    <filter id="jobShadow" x="-8" y="-8" width="80" height="80" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#10277F" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <rect x="3" y="3" width="58" height="58" rx="17" fill="url(#jobTile)" filter="url(#jobShadow)"/>
+
+  <!-- Prominent job briefcase -->
+  <path d="M24 24V21.5C24 19.6 25.6 18 27.5 18H36.5C38.4 18 40 19.6 40 21.5V24" stroke="white" stroke-width="3.2" stroke-linecap="round"/>
+  <rect x="15" y="24" width="34" height="25" rx="6" fill="url(#caseFace)"/>
+  <path d="M15 32.5C20.5 36 26.1 37.5 32 37.5C37.9 37.5 43.5 36 49 32.5" stroke="#3157E8" stroke-width="2.4"/>
+  <rect x="29" y="34.5" width="6" height="6" rx="2" fill="#3157E8" stroke="white" stroke-width="1.5"/>
+
+  <!-- Hiring success check -->
+  <circle cx="46" cy="45" r="9" fill="#25C58A" stroke="white" stroke-width="2.4"/>
+  <path d="M41.8 45L44.5 47.7L50.4 41.8" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Candidate badge -->
+  <circle cx="17" cy="19" r="7" fill="#DDF5FF" stroke="white" stroke-width="2"/>
+  <circle cx="17" cy="16.8" r="2" fill="#3157E8"/>
+  <path d="M12.9 22.2C13.9 19.5 15.5 18.7 17 18.7C18.5 18.7 20.1 19.5 21.1 22.2" stroke="#3157E8" stroke-width="1.8" stroke-linecap="round"/>
+
+  <!-- AI-assisted placement sparkle -->
+  <path d="M48 12L49.6 15.4L53 17L49.6 18.6L48 22L46.4 18.6L43 17L46.4 15.4L48 12Z" fill="#9DEAFF"/>
+  <circle cx="42" cy="13" r="1.5" fill="white"/>
+</svg>

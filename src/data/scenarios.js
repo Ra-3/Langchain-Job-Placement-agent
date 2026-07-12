@@ -1,0 +1,211 @@
+export const quickPrompts = [
+  "Find Python backend developer jobs in Bangalore, I have 3 years experience.",
+  "Analyze my resume against the jobs we found.",
+  "Write a cover letter for the TechNova role.",
+  "What skills should I learn to grow in my career?",
+  "Find me some jobs.",
+];
+
+export const scenarioGroups = [
+  {
+    id: "job-search",
+    label: "Job Search",
+    icon: "briefcase",
+    flows: [
+      {
+        id: "job-pass",
+        label: "PASS - jobs found",
+        route: "JOB_SEARCH",
+        endpoint: "POST /chat",
+        message:
+          "Find Python backend developer jobs in Bangalore, I have 3 years experience.",
+        result: "Returns job cards and stores role, city, exp, jobs_viewed.",
+        tone: "success",
+      },
+      {
+        id: "job-missing",
+        label: "FAIL - missing details",
+        route: "JOB_SEARCH",
+        endpoint: "POST /chat",
+        message: "Find me some jobs.",
+        result: "Asks to upload a resume (or share the role) without making a tool call.",
+        tone: "warning",
+      },
+      {
+        id: "job-timeout",
+        label: "FAIL - API timeout",
+        route: "JOB_SEARCH",
+        endpoint: "POST /chat",
+        message: "Simulate timeout while finding Python jobs in Bangalore.",
+        result: "Retries once, logs a trace, and returns fallback copy.",
+        tone: "danger",
+      },
+      {
+        id: "job-empty",
+        label: "FAIL - zero results",
+        route: "JOB_SEARCH",
+        endpoint: "POST /chat",
+        message: "Find quantum blacksmith jobs in Antarctica.",
+        result: "Shows a no-match response and suggests broadening criteria.",
+        tone: "warning",
+      },
+    ],
+  },
+  {
+    id: "resume-analysis",
+    label: "Resume Analysis",
+    icon: "file",
+    flows: [
+      {
+        id: "resume-pass",
+        label: "PASS - compare to jobs",
+        route: "RESUME_ANALYSIS",
+        endpoint: "POST /resume/analyze",
+        message:
+          "Resume: Python, Flask, MySQL, Git, REST APIs, 3 years backend engineering.",
+        result: "Extracts skills, compares against viewed jobs, returns gaps.",
+        tone: "success",
+      },
+      {
+        id: "resume-no-jobs",
+        label: "FAIL - no job context",
+        route: "RESUME_ANALYSIS",
+        endpoint: "POST /resume/analyze",
+        message:
+          "Resume: Python, Flask, MySQL, Git, REST APIs, 3 years backend engineering.",
+        result: "Extracts skills, then asks to find matching jobs.",
+        tone: "warning",
+        isolated: true,
+      },
+      {
+        id: "resume-invalid",
+        label: "FAIL - invalid resume",
+        route: "RESUME_ANALYSIS",
+        endpoint: "POST /resume/analyze",
+        message: "Analyze my resume: hi there.",
+        result: "Returns validation guidance for full resume text.",
+        tone: "danger",
+      },
+    ],
+  },
+  {
+    id: "cover-letter",
+    label: "Cover Letter",
+    icon: "mail",
+    flows: [
+      {
+        id: "cover-pass",
+        label: "PASS - job and resume",
+        route: "COVER_LETTER",
+        endpoint: "POST /cover-letter/generate",
+        message: "Write a cover letter for the TechNova role.",
+        result: "Loads selected job and resume from memory, returns letter.",
+        tone: "success",
+      },
+      {
+        id: "cover-no-job",
+        label: "FAIL - no job selected",
+        route: "COVER_LETTER",
+        endpoint: "POST /cover-letter/generate",
+        message: "Write a cover letter.",
+        result: "Asks which viewed job should be used.",
+        tone: "warning",
+      },
+      {
+        id: "cover-no-resume",
+        label: "FAIL - no resume",
+        route: "COVER_LETTER",
+        endpoint: "POST /cover-letter/generate",
+        message: "Cover letter for job 2.",
+        result: "Requests resume text before personalization.",
+        tone: "warning",
+        skipResume: true,
+      },
+    ],
+  },
+  {
+    id: "system",
+    label: "System Gates",
+    icon: "shield",
+    flows: [
+      {
+        id: "auth-fail",
+        label: "FAIL - expired JWT",
+        route: "AUTH",
+        endpoint: "GET /auth/session",
+        message: "Simulate expired token.",
+        result: "Blocks before agent logic and shows 401 handling.",
+        tone: "danger",
+        authFailure: true,
+      },
+      {
+        id: "payload-fail",
+        label: "FAIL - invalid payload",
+        route: "VALIDATION",
+        endpoint: "POST /chat",
+        message: "",
+        result: "Shows a 422 validation response.",
+        tone: "danger",
+        validationFailure: true,
+      },
+      {
+        id: "intent-fail",
+        label: "FAIL - unclear intent",
+        route: "UNKNOWN",
+        endpoint: "POST /chat",
+        message: "hello",
+        result: "Returns a capabilities menu.",
+        tone: "warning",
+      },
+    ],
+  },
+];
+
+export const workflowSteps = [
+  "JWT validation",
+  "Pydantic payload validation",
+  "Langfuse trace start",
+  "LLM intent routing",
+  "Selected chain execution",
+  "Memory read/write",
+  "Safe response formatting",
+];
+
+export const endpointCatalog = [
+  {
+    method: "POST",
+    path: "/chat",
+    owner: "FastAPI",
+    purpose: "Routes messages to job search, resume analysis, or cover letter chains.",
+  },
+  {
+    method: "POST",
+    path: "/jobs/search",
+    owner: "Job Search Chain",
+    purpose: "Calls the external job API and formats job cards.",
+  },
+  {
+    method: "POST",
+    path: "/resume/analyze",
+    owner: "Resume Analysis Chain",
+    purpose: "Extracts skills and compares against viewed jobs.",
+  },
+  {
+    method: "POST",
+    path: "/cover-letter/generate",
+    owner: "Cover Letter Chain",
+    purpose: "Generates a tailored cover letter from memory and selection.",
+  },
+  {
+    method: "GET",
+    path: "/sessions/:sessionId/memory",
+    owner: "Memory Store",
+    purpose: "Returns short-term session facts for debugging and review.",
+  },
+  {
+    method: "GET",
+    path: "/health",
+    owner: "System",
+    purpose: "Checks backend availability before sending agent actions.",
+  },
+];

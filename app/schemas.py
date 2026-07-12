@@ -1,0 +1,136 @@
+from typing import Any, Dict, List, Optional, Union
+from pydantic import BaseModel, Field, model_validator
+
+
+class TraceMetadata(BaseModel):
+    id: str
+    endpoint: str
+    route: str
+    status: str = "success"
+    latency_ms: int = 0
+    started_at: Optional[str] = None
+
+
+class ChatRequest(BaseModel):
+    session_id: Optional[str] = Field(None, description="Session identifier for short-term memory")
+    text: Optional[str] = Field(None, description="User message for the agent")
+    message: Optional[str] = Field(None, description="Frontend-friendly message alias")
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_text_or_message(cls, values):
+        if isinstance(values, dict) and not values.get("text") and not values.get("message"):
+            raise ValueError("Either text or message is required")
+        return values
+
+
+class ChatResponse(BaseModel):
+    session_id: Optional[str]
+    reply: str
+    status: str = "success"
+    route: str = "UNKNOWN"
+    jobs: List["JobPosting"] = []
+    analysis: Optional[Dict[str, Any]] = None
+    letter: Optional[str] = None
+    memory: Dict[str, Any] = {}
+    trace: Optional[TraceMetadata] = None
+
+
+class JobSearchRequest(BaseModel):
+    session_id: Optional[str] = None
+    role: str = Field(..., description="Target job role or title")
+    location: Optional[str] = Field(None, description="Preferred job location")
+    experience_years: Optional[int] = Field(None, description="Years of experience")
+    experience: Optional[Union[str, int]] = Field(None, description="Frontend-friendly experience value")
+
+
+class JobPosting(BaseModel):
+    id: Optional[str] = None
+    title: str
+    company: Optional[str] = None
+    location: Optional[str] = None
+    summary: Optional[str] = None
+    requirements: List[str] = []
+    match: Optional[int] = None
+    salary: Optional[str] = None
+    link: Optional[str] = None
+    url: Optional[str] = None
+
+
+class JobSearchResponse(BaseModel):
+    session_id: Optional[str]
+    query: str
+    jobs: List[JobPosting] = []
+    status: str = "success"
+    route: str = "JOB_SEARCH"
+    message: Optional[str] = None
+    memory: Dict[str, Any] = {}
+    trace: Optional[TraceMetadata] = None
+
+
+class ResumeAnalysisRequest(BaseModel):
+    session_id: Optional[str] = None
+    resume_text: str = Field(..., description="Full resume text pasted by the user")
+    target_role: Optional[str] = None
+    jobs: List[JobPosting] = []
+
+
+class ResumeUploadResponse(BaseModel):
+    session_id: Optional[str]
+    filename: str
+    resume_text: str = ""
+    characters: int = 0
+    status: str = "success"
+    route: str = "RESUME_UPLOAD"
+    message: Optional[str] = None
+    memory: Dict[str, Any] = {}
+    trace: Optional[TraceMetadata] = None
+
+
+class ResumeAnalysisResponse(BaseModel):
+    session_id: Optional[str]
+    extracted_skills: List[str] = []
+    skill_gaps: List[str] = []
+    improvement_suggestions: List[str] = []
+    status: str = "success"
+    route: str = "RESUME_ANALYSIS"
+    message: Optional[str] = None
+    compared_jobs: int = 0
+    memory: Dict[str, Any] = {}
+    trace: Optional[TraceMetadata] = None
+
+
+class CoverLetterRequest(BaseModel):
+    session_id: Optional[str] = None
+    job_title: Optional[str] = None
+    company_name: Optional[str] = None
+    job_description: Optional[str] = None
+    resume_text: Optional[str] = None
+    job: Optional[JobPosting] = None
+    tone: Optional[str] = Field("professional", description="Desired tone for the cover letter")
+
+
+class CoverLetterResponse(BaseModel):
+    session_id: Optional[str]
+    cover_letter: str
+    status: str = "success"
+    route: str = "COVER_LETTER"
+    message: Optional[str] = None
+    memory: Dict[str, Any] = {}
+    trace: Optional[TraceMetadata] = None
+
+
+class MemoryResponse(BaseModel):
+    session_id: str
+    memory: Dict[str, Any] = {}
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    service: str = "personalized-job-placement-agent"
+
+
+try:
+    ChatResponse.model_rebuild()
+except Exception:
+    pass

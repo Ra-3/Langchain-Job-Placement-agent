@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Job Placement Agent</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 800px; margin: 40px auto; padding: 20px; }
+        .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+        textarea, input { width: 100%; padding: 10px; margin-top: 8px; }
+        button { padding: 10px 16px; margin-top: 10px; }
+        #response { white-space: pre-wrap; background: #f7f7f7; padding: 12px; border-radius: 6px; }
+    </style>
+</head>
+<body>
+    <h2>Personalized Job Placement Agent</h2>
+    <div class="card">
+        <label for="sessionId">Session ID</label>
+        <input id="sessionId" value="web-demo" />
+        <label for="message">Your message</label>
+        <textarea id="message" rows="4">Find data analyst jobs in Bangalore</textarea>
+        <button onclick="sendMessage()">Send</button>
+    </div>
+    <div class="card">
+        <h3>Response</h3>
+        <div id="response">No response yet.</div>
+    </div>
+
+    <script>
+        async function sendMessage() {
+            const sessionId = document.getElementById('sessionId').value;
+            const text = document.getElementById('message').value;
+            const responseBox = document.getElementById('response');
+
+            responseBox.textContent = 'Loading...';
+            const response = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: sessionId, text })
+            });
+
+            const data = await response.json();
+            responseBox.textContent = data.reply || 'No reply received.';
+        }
+    </script>
+</body>
+</html>
