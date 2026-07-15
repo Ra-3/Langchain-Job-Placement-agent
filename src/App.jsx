@@ -23,6 +23,7 @@ import {
   Send,
   Server,
   ShieldCheck,
+  Sparkles,
   Upload,
   User,
   Workflow,
@@ -38,6 +39,7 @@ import {
   SiVite,
 } from "react-icons/si";
 import { api } from "./api/client";
+import { registerSession } from "./api/sessionRegistry";
 import {
   endpointCatalog,
   scenarioGroups,
@@ -56,6 +58,8 @@ const uuid = () =>
   `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 const sessionId = `session-${Math.random().toString(36).slice(2, 8)}`;
+// Let other views (Cover Letter Studio) pull this session's resume/job facts.
+registerSession("dashboard", sessionId);
 
 const starterMessages = [
   {
@@ -144,6 +148,7 @@ function DashboardConversationMessage({
   onJobFormChange,
   onSearchJobs,
   onUploadResume,
+  onQuickReply,
 }) {
   const isUser = message.sender === "user";
   const toolsAvailable = !auth.enabled || auth.isAuthenticated;
@@ -249,6 +254,30 @@ function DashboardConversationMessage({
           </div>
         )}
 
+        {toolsAvailable && Array.isArray(message.questions) && message.questions.length > 0 && (
+          <div className="chat-clarify">
+            {message.questions.map((question) => (
+              <div className="chat-clarify-question" key={question.question}>
+                <p>{question.question}</p>
+                {Array.isArray(question.options) && question.options.length > 0 && (
+                  <div className="chat-clarify-options">
+                    {question.options.map((option) => (
+                      <button
+                        key={option}
+                        className="button secondary tiny"
+                        type="button"
+                        onClick={() => onQuickReply(option)}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {toolsAvailable && message.action === "cover_letter_type" && message.job && (
           <div className="chat-cover-choice">
             <div className="cover-type-options" role="radiogroup" aria-label="Cover letter type">
@@ -292,6 +321,99 @@ function DashboardConversationMessage({
         )}
       </div>
     </article>
+  );
+}
+
+function CoverLetterChat({ visible, pending, onSend }) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [thread, setThread] = useState([]);
+  const threadRef = useRef(null);
+
+  useEffect(() => {
+    if (threadRef.current) {
+      threadRef.current.scrollTop = threadRef.current.scrollHeight;
+    }
+  }, [thread, pending, open]);
+
+  if (!visible) return null;
+
+  const send = async () => {
+    const instruction = draft.trim();
+    if (!instruction || pending) return;
+    setDraft("");
+    setThread((current) => [...current, { id: uuid(), sender: "user", text: instruction }]);
+    const note = await onSend(instruction);
+    setThread((current) => [...current, { id: uuid(), sender: "assistant", text: note }]);
+  };
+
+  return (
+    <div className="cover-chat">
+      {open && (
+        <div className="cover-chat-panel" role="dialog" aria-label="Cover letter chat">
+          <div className="cover-chat-header">
+            <span>
+              <Sparkles size={14} /> Letter chat
+            </span>
+            <button
+              className="icon-button ghost"
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close letter chat"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="cover-chat-thread scrollable" ref={threadRef}>
+            {thread.length === 0 && (
+              <p className="cover-chat-hint">
+                Ask for changes and I’ll rewrite the letter live — try “make it
+                shorter”, “sound more confident”, or “mention my AWS experience”.
+              </p>
+            )}
+            {thread.map((entry) => (
+              <div key={entry.id} className={`cover-chat-message ${entry.sender}`}>
+                {entry.text}
+              </div>
+            ))}
+            {pending && (
+              <div className="cover-chat-message assistant pending">
+                <Loader2 className="spin" size={13} /> Updating the letter…
+              </div>
+            )}
+          </div>
+          <div className="cover-chat-input">
+            <input
+              value={draft}
+              placeholder="e.g. Make it shorter and more direct"
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") send();
+              }}
+            />
+            <button
+              className="button tiny"
+              type="button"
+              onClick={send}
+              disabled={pending || !draft.trim()}
+              aria-label="Send letter instruction"
+            >
+              <Send size={13} />
+            </button>
+          </div>
+        </div>
+      )}
+      <button
+        className="cover-chat-fab"
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        aria-expanded={open}
+        aria-label="Refine the cover letter in chat"
+      >
+        <Sparkles size={16} />
+        <span>Refine letter</span>
+      </button>
+    </div>
   );
 }
 
@@ -353,6 +475,8 @@ export default function App({ auth }) {
   const [analysis, setAnalysis] = useState(null);
   const [coverLetter, setCoverLetter] = useState("");
   const [coverLetterType, setCoverLetterType] = useState("application");
+  // Floating letter chat: pending state for one refine round-trip.
+  const [coverChatPending, setCoverChatPending] = useState(false);
   const [activity, setActivity] = useState([]);
   const [lightbox, setLightbox] = useState(null);
   const [pendingPdf, setPendingPdf] = useState(null);
@@ -591,6 +715,7 @@ export default function App({ auth }) {
           letter: response.letter,
           letterJob: response.letterJob,
           letterType: response.letterType,
+          questions: response.questions,
         },
       );
     }
@@ -706,6 +831,7 @@ export default function App({ auth }) {
                   letter: response.letter,
                   letterJob: response.letterJob,
                   letterType: response.letterType,
+                  questions: response.questions,
                 }
               : entry,
           ),
@@ -1114,6 +1240,48 @@ export default function App({ auth }) {
     });
   };
 
+  // Floating letter chat: send one instruction, swap in the updated letter,
+  // and return a short note for the mini thread.
+  const handleRefineCoverLetter = async (instruction) => {
+    if (auth.enabled && !auth.isAuthenticated) {
+      promptLoginInChat();
+      return "You need to log in first — I've added a login button in the main chat.";
+    }
+    setCoverChatPending(true);
+    try {
+      const accessToken = await requireAccessToken();
+      const response = await api.refineCoverLetter(
+        { sessionId, instruction, coverLetter },
+        accessToken,
+      );
+      pushActivity(response.trace, "Letter refine");
+      if (response.status === "success" && response.letter) {
+        setCoverLetter(response.letter);
+        notify({
+          title: "POST /cover-letter/refine - Success",
+          description: "Cover letter updated.",
+          intent: "success",
+        });
+        return "Done — the letter in the panel is updated.";
+      }
+      notify({
+        title: "POST /cover-letter/refine",
+        description: response.assistantMessage,
+        intent: "warning",
+      });
+      return response.assistantMessage || "I couldn't update the letter this time.";
+    } catch (error) {
+      notify({
+        title: "POST /cover-letter/refine - failed",
+        description: error.message,
+        intent: "danger",
+      });
+      return `That didn't work: ${error.message}`;
+    } finally {
+      setCoverChatPending(false);
+    }
+  };
+
   const handleResetSession = async () => {
     setMemory({
       role: "",
@@ -1488,6 +1656,7 @@ export default function App({ auth }) {
                       }
                       onSearchJobs={() => handleSearchJobs({ announceInChat: true })}
                       onUploadResume={openResumePicker}
+                      onQuickReply={(option) => handleSendChat(option)}
                     />
                   ))}
 
@@ -1873,6 +2042,11 @@ export default function App({ auth }) {
           onClear={() => resolvePdfMemoryChoice(true)}
         />
       )}
+      <CoverLetterChat
+        visible={Boolean(coverLetter)}
+        pending={coverChatPending}
+        onSend={handleRefineCoverLetter}
+      />
     </main>
   );
 }

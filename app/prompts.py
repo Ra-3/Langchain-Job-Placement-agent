@@ -24,8 +24,69 @@ INTENT_USER = """Classify the user's latest message.
 {format_instructions}
 Use career_advice for questions about interviews, skills to learn, salaries, career growth, or whether to switch roles.
 When the user names a job title, put it in role exactly as they said it.
+When the user names a specific employer they want to work at ("a job at Google",
+"roles in Infosys"), put that employer's name in company. Leave company null for
+generic searches. Make reasonable assumptions from the session facts instead of
+asking again for things already known.
 Message: {message}
 Known session facts: {context}"""
+
+
+# --- Search planning (job search) --------------------------------------------
+# Output is parsed against the SearchPlan schema in langchain_client.py. The
+# plan turns the user's slots + resume facts + company intel into a precise
+# Google Jobs query, replacing the naive "<role> jobs in <location>" string.
+
+SEARCH_PLAN_SYSTEM = (
+    "You write precise Google Jobs search queries for a job placement agent. "
+    "Make sensible assumptions from the candidate profile instead of asking "
+    "questions. Respond only in the requested JSON format."
+)
+
+SEARCH_PLAN_USER = """Build the best Google Jobs query for this candidate.
+{format_instructions}
+Rules:
+- query: one lowercase line a job board understands, e.g. "senior python developer jobs at stripe in bengaluru".
+- Name the company in the query only when a target company is given.
+- Reflect seniority when the experience level implies it (fresher/junior/senior).
+- alternate_query: a broader variant (drop the company or use a closely related title) to run when the first query returns nothing.
+- focus_keywords: 3-6 skills or keywords to prioritize when ranking the results, drawn from the candidate skills and company intel.
+Target role: {role}
+Location: {location}
+Experience: {experience}
+Candidate skills: {skills}
+Target company: {company}
+Company intel keywords: {company_keywords}"""
+
+
+# --- Company intel (job search at a named company) ----------------------------
+# Output is parsed against the CompanyIntel schema in langchain_client.py.
+# Findings come from a live SerpAPI web search; the chain distills them into a
+# short brief, search keywords, and clarifying questions the UI shows as
+# tappable options.
+
+COMPANY_INTEL_SYSTEM = (
+    "You brief a job seeker on a target company using live internet findings. "
+    "Ground every claim in the findings; when the findings do not support a "
+    "claim, leave it out rather than guessing. Respond only in the requested "
+    "JSON format."
+)
+
+COMPANY_INTEL_USER = """Company: {company}
+Candidate's target role: {role}
+Live internet findings (search snippets, may be noisy or empty):
+{findings}
+
+Produce:
+- summary: 2-3 sentences on what the company does and how it hires for roles like this.
+- tech_stack: technologies and skills the findings show the company uses.
+- hiring_insights: short facts about current hiring, teams, or interview process.
+- search_keywords: keywords that would sharpen a job-board query for this company.
+- tailoring_tips: how to angle a resume or cover letter for this company.
+- clarifying_questions: 1-3 short questions to ask the candidate in the chat UI so
+  the search can be narrowed, each with 2-4 tappable answer options based on what
+  the findings show the company is actually hiring for.
+{format_instructions}"""
 
 
 # --- Career advice (POST /chat) ----------------------------------------------
@@ -99,6 +160,53 @@ Company: {company_name}
 Job description: {job_description}
 Resume: {resume_text}"""
 
+# --- Company name suggestion (POST /company/suggest) --------------------------
+# Output is parsed against the CompanySuggestion schema in langchain_client.py.
+# The suggestion is shown in the cover-letter studio for the user to accept or
+# reject - it must never silently replace what they typed.
+
+COMPANY_SUGGEST_SYSTEM = (
+    "You identify which real company a job seeker means from what they typed. "
+    "Prefer the official name (e.g. 'Alphabet Inc.' typed as 'google' -> 'Google'). "
+    "Ground the answer in the internet findings when available; if the findings "
+    "are empty, rely only on companies you reliably know. If you cannot tell, "
+    "return the typed text as the name with confidence low. "
+    "Respond only in the requested JSON format."
+)
+
+COMPANY_SUGGEST_USER = """The user typed this company name: {query}
+They are targeting this role: {role}
+Live internet findings (may be noisy or empty):
+{findings}
+
+Return the best-suited official company name, one line on why, a confidence
+level, and up to 3 alternative companies they might have meant.
+{format_instructions}"""
+
+
+# --- Cover letter refinement (POST /cover-letter/refine) ---------------------
+# Applies one conversational instruction from the floating letter chat to the
+# current draft, returning the full updated letter.
+
+COVER_LETTER_REFINE_SYSTEM = (
+    "You revise cover letters. Apply the user's instruction to the current draft "
+    "while keeping everything else intact - same job, same facts, same overall "
+    "structure unless the instruction says otherwise. Never invent experience, "
+    "employers, metrics, or skills that are not in the resume or the current "
+    "draft. Output only the complete updated cover letter with no commentary."
+)
+
+COVER_LETTER_REFINE_USER = """Instruction from the user: {instruction}
+
+Job title: {job_title}
+Company: {company_name}
+Job description: {job_description}
+Resume (source of truth for facts): {resume_text}
+
+Current cover letter draft:
+{cover_letter}"""
+
+
 # Selectable letter types. Keys match letter_type on POST /cover-letter/generate.
 COVER_LETTER_STYLES = {
     "application": (
@@ -171,6 +279,9 @@ COMPANY_RESEARCH_SYSTEM = (
 COMPANY_RESEARCH_USER = """Company: {company_name}
 Role applied for: {job_title}
 Job description: {job_description}
+Live internet findings about the company (may be empty - if so, rely only on
+what you reliably know):
+{internet_findings}
 Cover: what the company does, likely team context for this role, 3 smart questions
 to ask the interviewer, and 3 things to verify on their website or LinkedIn."""
 

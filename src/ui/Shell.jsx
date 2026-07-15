@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Mail,
   MessagesSquare,
   SearchCheck,
   ShieldCheck,
@@ -17,10 +18,12 @@ import ProfileView from "./ProfileView.jsx";
 import ResumesView from "./ResumesView.jsx";
 import PrepView from "./PrepView.jsx";
 import PrivacyView from "./PrivacyView.jsx";
+import CoverLetterView from "./CoverLetterView.jsx";
 import jobAgentLogo from "../assets/job-agent-logo.svg";
 
 const TABS = [
   { id: "agent", label: "Agent Chat", icon: MessagesSquare },
+  { id: "cover", label: "Cover Letter", icon: Mail },
   { id: "tracker", label: "Application Tracker", icon: Kanban },
   { id: "prep", label: "Interview Prep", icon: SearchCheck },
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -103,6 +106,7 @@ export default function Shell({ auth }) {
       </div>
 
       {view === "agent" && <AgentView auth={auth} />}
+      {view === "cover" && <CoverLetterView auth={auth} />}
       {view === "tracker" && <TrackerView auth={auth} />}
       {view === "prep" && <PrepView auth={auth} />}
       {view === "resumes" && <ResumesView auth={auth} />}

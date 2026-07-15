@@ -32,6 +32,11 @@ class ChatResponse(BaseModel):
     jobs: List["JobPosting"] = []
     analysis: Optional[Dict[str, Any]] = None
     letter: Optional[str] = None
+    company: Optional[str] = Field(None, description="Target company for this turn, if any")
+    questions: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Clarifying questions (with tappable options) the UI should render",
+    )
     memory: Dict[str, Any] = {}
     trace: Optional[TraceMetadata] = None
 
@@ -40,6 +45,7 @@ class JobSearchRequest(BaseModel):
     session_id: Optional[str] = None
     role: str = Field(..., description="Target job role or title")
     location: Optional[str] = Field(None, description="Preferred job location")
+    company: Optional[str] = Field(None, description="Target company to focus the search on")
     experience_years: Optional[int] = Field(None, description="Years of experience")
     experience: Optional[Union[str, int]] = Field(None, description="Frontend-friendly experience value")
 
@@ -60,6 +66,9 @@ class JobPosting(BaseModel):
 class JobSearchResponse(BaseModel):
     session_id: Optional[str]
     query: str
+    query_used: Optional[str] = Field(
+        None, description="The LangChain-refined job-board query that was actually sent"
+    )
     jobs: List[JobPosting] = []
     status: str = "success"
     route: str = "JOB_SEARCH"
@@ -77,6 +86,18 @@ class ResumeAnalysisRequest(BaseModel):
         None,
         description="Analysis mode: ats | keywords | formatting | human (default: full review)",
     )
+
+
+class DocumentExtractResponse(BaseModel):
+    """Session-free text extraction (cover-letter studio resume/JD uploads)."""
+
+    filename: str
+    text: str = ""
+    characters: int = 0
+    status: str = "success"
+    route: str = "DOCUMENT_EXTRACT"
+    message: Optional[str] = None
+    trace: Optional[TraceMetadata] = None
 
 
 class ResumeUploadResponse(BaseModel):
@@ -115,6 +136,56 @@ class CoverLetterRequest(BaseModel):
     letter_type: Optional[str] = Field(
         "application",
         description="Letter type: application (posted job) | prospecting (cold outreach) | networking (referral ask)",
+    )
+    # Studio manual mode: every override is optional, and omitting them keeps
+    # the LangChain-managed defaults (auto mode).
+    system_prompt: Optional[str] = Field(
+        None, description="Manual system prompt; defaults to the LangChain-managed prompt"
+    )
+    extra_instructions: Optional[str] = Field(
+        None, description="Candidate's own emphasis/instructions, appended with top priority"
+    )
+    temperature: Optional[float] = Field(
+        None, ge=0.0, le=1.0, description="Manual sampling temperature; defaults to the task's value"
+    )
+    use_company_intel: bool = Field(
+        True, description="Tailor with live company research when a company is named"
+    )
+
+
+class CompanySuggestRequest(BaseModel):
+    query: str = Field(..., description="Company name as the user typed it")
+    role: Optional[str] = Field(None, description="Target role, for disambiguation")
+
+
+class CompanySuggestResponse(BaseModel):
+    input: str
+    name: str
+    reason: str = ""
+    confidence: str = "low"
+    alternatives: List[str] = []
+    grounded: bool = False
+    status: str = "success"
+
+
+class CompanyIntelRequest(BaseModel):
+    session_id: Optional[str] = None
+    company: str = Field(..., description="Company to research")
+    role: Optional[str] = None
+
+
+class CompanyIntelResponse(BaseModel):
+    company: str
+    intel: Optional[Dict[str, Any]] = None
+    status: str = "success"
+    message: Optional[str] = None
+
+
+class CoverLetterRefineRequest(BaseModel):
+    session_id: Optional[str] = None
+    instruction: str = Field(..., description="What to change in the letter, in plain language")
+    cover_letter: Optional[str] = Field(
+        None, description="Current draft; defaults to the session's last generated letter"
     )
 
 

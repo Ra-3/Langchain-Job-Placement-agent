@@ -22,6 +22,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api/client";
+import { registerSession } from "../api/sessionRegistry";
 import { useToast } from "./ToastProvider";
 import MemoryChoiceDialog from "./MemoryChoiceDialog";
 import jobAgentLogo from "../assets/job-agent-logo.svg";
@@ -94,6 +95,13 @@ function newSessionId() {
 export default function AgentView({ auth }) {
   const { notify } = useToast();
   const [sessionId, setSessionId] = useState(newSessionId);
+
+  // Keep the registry pointing at the live chat session so the Cover Letter
+  // Studio can prefill from whatever was uploaded or selected here.
+  useEffect(() => {
+    registerSession("agent", sessionId);
+  }, [sessionId]);
+
   const [messages, setMessages] = useState([
     {
       id: "welcome",

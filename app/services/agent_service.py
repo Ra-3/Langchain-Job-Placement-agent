@@ -20,8 +20,12 @@ from app.core.observability import annotate_current_span, trace_workflow
 from app.schemas import (
     ChatRequest,
     ChatResponse,
+    CompanyIntelRequest,
+    CompanyIntelResponse,
+    CoverLetterRefineRequest,
     CoverLetterRequest,
     CoverLetterResponse,
+    DocumentExtractResponse,
     JobPosting,
     JobSearchRequest,
     JobSearchResponse,
@@ -34,8 +38,10 @@ from app.clients.langchain_client import generate_career_advice_with_langchain
 from app.clients.langchain_client import stream_career_advice_with_langchain
 from app.clients.langchain_client import generate_resume_insights_with_langchain
 from app.clients.langchain_client import generate_cover_letter_with_langchain
+from app.clients.langchain_client import refine_cover_letter_with_langchain
 from app.clients.langchain_client import infer_chat_intent_with_langchain
-from app.services import memory_service, privacy_service, profile_service
+from app.clients.langchain_client import plan_job_search_with_langchain
+from app.services import company_service, memory_service, privacy_service, profile_service
 
 
 logger = logging.getLogger(__name__)
@@ -210,6 +216,7 @@ def _public_memory(context: dict[str, Any]) -> dict[str, Any]:
         "role": context.get("role"),
         "city": context.get("city") or context.get("location"),
         "experience": context.get("experience"),
+        "target_company": context.get("target_company"),
         "resume_text": context.get("resume_text"),
         "extracted_skills": context.get("extracted_skills", []),
         "jobs_viewed": context.get("jobs_viewed", []),
@@ -254,6 +261,7 @@ def _known_facts(context: dict[str, Any]) -> dict[str, Any]:
         "role": context.get("role"),
         "city": context.get("city") or context.get("location"),
         "experience": context.get("experience"),
+        "target_company": context.get("target_company"),
         "skills": (context.get("extracted_skills") or [])[:12],
     }
 
@@ -454,10 +462,12 @@ async def _infer_chat_intent(text: str, context: dict[str, Any]) -> dict[str, ob
         intent = parsed.get("intent") or "greeting"
         role = parsed.get("role")
         location = parsed.get("location")
+        company = parsed.get("company")
         return {
             "intent": intent,
             "role": role if isinstance(role, str) and role.strip() else None,
             "location": location if isinstance(location, str) and location.strip() else None,
+            "company": company.strip() if isinstance(company, str) and company.strip() else None,
             "follow_up": bool(parsed.get("follow_up")),
             "needs_more_context": bool(parsed.get("needs_more_context")),
         }
@@ -494,6 +504,9 @@ async def _infer_chat_intent(text: str, context: dict[str, Any]) -> dict[str, ob
         "intent": intent,
         "role": _normalize_role_value(role),
         "location": location,
+        # The keyword fallback cannot reliably tell companies from cities;
+        # company targeting needs the LLM router.
+        "company": None,
         "follow_up": bool(context.get("role")) and any(keyword in normalized_text for keyword in ["what about", "similar", "other"]),
         "needs_more_context": False,
     }
@@ -630,7 +643,10 @@ def _fallback_cover_letter(
 
 
 @trace_workflow("serpapi-google-jobs", as_type="tool")
-def _search_serpapi(role: str, location: str | None) -> list[JobPosting]:
+def _search_serpapi(role: str, location: str | None, query: str | None = None) -> list[JobPosting]:
+    """Live Google Jobs search. When the LangChain search planner produced a
+    refined query it is used verbatim; otherwise fall back to the naive
+    '<role> jobs in <location>' string."""
     if not settings.serpapi_api_key:
         return []
 
@@ -639,9 +655,10 @@ def _search_serpapi(role: str, location: str | None) -> list[JobPosting]:
     except Exception:
         return []
 
-    query = f"{role} jobs"
-    if location:
-        query = f"{query} in {location}"
+    if not query:
+        query = f"{role} jobs"
+        if location:
+            query = f"{query} in {location}"
     # Google Jobs can return an empty SERP for title-cased queries that work in
     # lowercase (e.g. "Python Backend Developer jobs in Bengaluru").
     query = query.lower()
@@ -834,6 +851,7 @@ async def _prepare_turn(request: ChatRequest) -> tuple[dict[str, Any], ChatRespo
         "parsed": {},
         "role": None,
         "location": None,
+        "company": None,
         "experience": None,
     }
 
@@ -863,6 +881,7 @@ async def _prepare_turn(request: ChatRequest) -> tuple[dict[str, Any], ChatRespo
     intent = str(parsed.get("intent") or "greeting")
     role = parsed.get("role") or context.get("role")
     location = parsed.get("location") or context.get("city") or context.get("location")
+    company = parsed.get("company")
     experience = _extract_experience(text) or context.get("experience")
 
     # Slot-filling: if we previously asked for a specific field, treat this reply
@@ -884,7 +903,10 @@ async def _prepare_turn(request: ChatRequest) -> tuple[dict[str, Any], ChatRespo
     if intent == "greeting" and parsed.get("follow_up"):
         intent = "job_search"
 
-    state.update(parsed=parsed, intent=intent, role=role, location=location, experience=experience)
+    state.update(
+        parsed=parsed, intent=intent, role=role, location=location, company=company,
+        experience=experience,
+    )
     return state, None
 
 
@@ -899,6 +921,8 @@ async def _job_search_turn(state: dict[str, Any]) -> ChatResponse:
     if state["location"]:
         context["city"] = state["location"]
         context["location"] = state["location"]
+    if state.get("company"):
+        context["target_company"] = state["company"]
     if state["experience"]:
         context["experience"] = state["experience"]
 
@@ -926,27 +950,65 @@ async def _job_search_turn(state: dict[str, Any]) -> ChatResponse:
     context.pop("pending_slot", None)
     search_role = str(context.get("role"))
     search_location = str(context.get("city") or "")
+    target_company = context.get("target_company")
+
+    # Company-targeted search: research the company first (live internet
+    # findings + LLM distillation, cached per session) so the search query,
+    # the brief, and the clarifying questions are grounded in what that
+    # company is actually hiring for.
+    intel = None
+    if target_company:
+        intel = await company_service.get_company_intel(context, target_company, search_role)
+
     search_response = await search_jobs(
         JobSearchRequest(
             session_id=session_id,
             role=search_role,
             location=search_location,
+            company=target_company,
             experience=context.get("experience"),
         )
     )
     job_count = len(search_response.jobs)
     location_phrase = f" in {search_location}" if search_location else ""
+    company_phrase = f" at {target_company}" if target_company else ""
     reply = (
-        f"I found {job_count} matching roles for {search_role}{location_phrase}."
+        f"I found {job_count} matching roles for {search_role}{company_phrase}{location_phrase}."
         if job_count
-        else f"No matching {search_role} roles found{location_phrase}. Want to broaden the location or try a related role?"
+        else (
+            f"No matching {search_role} roles found{company_phrase}{location_phrase}. "
+            "Want to broaden the location or try a related role?"
+        )
     )
+
+    # First search against a company: add the grounded brief and surface the
+    # clarifying questions as tappable options in the UI.
+    questions: list[dict[str, Any]] = []
+    if intel:
+        briefed = context.setdefault("company_briefed", [])
+        key = company_service.normalize_company(target_company)
+        if key not in briefed:
+            briefed.append(key)
+            if intel.get("summary"):
+                reply += f"\n\n{intel['summary']}"
+            if intel.get("tailoring_tips"):
+                reply += f"\n\nTip for {target_company}: {intel['tailoring_tips'][0]}"
+            questions = [
+                question
+                for question in intel.get("clarifying_questions") or []
+                if isinstance(question, dict) and question.get("question")
+            ][:3]
+            if questions:
+                reply += "\n\nA couple of quick questions so I can narrow this down:"
+
     return ChatResponse(
         session_id=session_id,
         reply=reply,
         status=search_response.status,
         route="JOB_SEARCH",
         jobs=search_response.jobs,
+        company=target_company,
+        questions=questions,
         memory=search_response.memory,
         trace=_trace("/chat", "JOB_SEARCH", search_response.status, started_at),
     )
@@ -1122,14 +1184,46 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
     context = SESSION_MEMORY.get(session_id)
     normalized_role = _normalize_text(request.role)
     normalized_location = _normalize_text(request.location or "")
+    target_company = request.company
 
     filtered_jobs = _filter_catalog(JOB_CATALOG, normalized_role, normalized_location)
+
+    # Let the LangChain search planner refine the raw slots into a precise
+    # job-board query (seniority, company, phrasing) before hitting the live
+    # provider. Fail-soft: with no plan the naive query is used.
+    plan: dict[str, Any] | None = None
+    query_used: str | None = None
+    if not filtered_jobs and settings.serpapi_api_key:
+        intel = None
+        if target_company:
+            intel = (context.get("company_intel") or {}).get(
+                company_service.normalize_company(target_company)
+            )
+        plan = await plan_job_search_with_langchain(
+            request.role,
+            request.location,
+            _normalize_experience(request.experience or request.experience_years),
+            context.get("extracted_skills") or [],
+            target_company,
+            (intel or {}).get("search_keywords"),
+        )
+        query_used = (plan or {}).get("query") or None
 
     used_sample_data = False
     if not filtered_jobs:
         # Blocking HTTP call: run in a worker thread so slow SerpAPI scrapes
         # never stall the event loop.
-        filtered_jobs = await asyncio.to_thread(_search_serpapi, request.role, request.location)
+        filtered_jobs = await asyncio.to_thread(
+            _search_serpapi, request.role, request.location, query_used
+        )
+        # Refined query came up empty: retry once with the planner's broader
+        # fallback query before giving up.
+        alternate = (plan or {}).get("alternate_query")
+        if not filtered_jobs and alternate and alternate != query_used:
+            query_used = alternate
+            filtered_jobs = await asyncio.to_thread(
+                _search_serpapi, request.role, request.location, query_used
+            )
 
     # Bug 2 fix: when no live provider is configured and nothing matched, fall
     # back to sample listings so the UI is never empty during a demo.
@@ -1139,10 +1233,20 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
             filtered_jobs = [_job_to_posting(job, index) for index, job in enumerate(SAMPLE_JOBS)]
         used_sample_data = bool(filtered_jobs)
 
-    user_skills = context.get("extracted_skills") or []
+    user_skills = list(context.get("extracted_skills") or [])
+    # Planner focus keywords sharpen the ranking beyond resume skills alone.
+    for keyword in (plan or {}).get("focus_keywords") or []:
+        if isinstance(keyword, str) and keyword and keyword not in user_skills:
+            user_skills.append(keyword)
+    normalized_company = company_service.normalize_company(target_company)
     for job in filtered_jobs:
         if job.match is None:
             job.match = _match_score(job, request.role, request.location, user_skills)
+            if normalized_company and normalized_company in _normalize_text(job.company or ""):
+                job.match = min(98, job.match + 10)
+    if normalized_company:
+        # Surface roles at the target company first.
+        filtered_jobs.sort(key=lambda job: job.match or 0, reverse=True)
 
     # Bug 3 fix: the frontend sends experience as a string ("4"); normalize both
     # numeric and numeric-string values to a consistent "N years" label.
@@ -1151,6 +1255,8 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
     context["role"] = request.role
     context["city"] = request.location
     context["location"] = request.location
+    if target_company:
+        context["target_company"] = target_company
     if experience:
         context["experience"] = experience
     context["jobs_viewed"] = [_posting_to_memory(job) for job in filtered_jobs]
@@ -1158,19 +1264,21 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
         context["selected_job"] = _posting_to_memory(filtered_jobs[0])
 
     status = "success" if filtered_jobs else "no_results"
+    company_phrase = f" at {target_company}" if target_company else ""
     if used_sample_data:
         message = (
             f"Showing {len(filtered_jobs)} sample roles for {request.role} "
             "(live job provider not configured)."
         )
     elif filtered_jobs:
-        message = f"Found {len(filtered_jobs)} matching roles for {request.role}."
+        message = f"Found {len(filtered_jobs)} matching roles for {request.role}{company_phrase}."
     else:
         message = "No matching roles found. Try a broader role or a different location."
     SESSION_MEMORY.persist(session_id)
     return JobSearchResponse(
         session_id=session_id,
         query=request.role.title(),
+        query_used=query_used,
         jobs=filtered_jobs,
         status=status,
         message=message,
@@ -1205,6 +1313,69 @@ def _extract_docx_text(data: bytes) -> str:
     return "\n".join(part for part in parts if part and part.strip())
 
 
+def _read_upload_text(filename: str, content: bytes, noun: str = "resume") -> tuple[str | None, str, str]:
+    """Shared validation + text extraction for uploaded documents. Returns
+    (error_status, message, text); error_status None means success."""
+    extension = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
+    if extension == ".doc":
+        return (
+            "needs_input",
+            f"Legacy .doc files are not supported. Save the {noun} as PDF or DOCX and upload again.",
+            "",
+        )
+    if extension not in RESUME_UPLOAD_EXTENSIONS:
+        return (
+            "needs_input",
+            f"Unsupported file type. Upload the {noun} as PDF, DOCX, TXT, or Markdown.",
+            "",
+        )
+    if len(content) > RESUME_UPLOAD_MAX_BYTES:
+        return ("error", f"The file is larger than 5 MB. Upload a smaller {noun}.", "")
+    if not content:
+        return ("error", "The uploaded file is empty.", "")
+
+    try:
+        if extension == ".pdf":
+            text = _extract_pdf_text(content)
+        elif extension == ".docx":
+            text = _extract_docx_text(content)
+        else:
+            text = content.decode("utf-8", errors="replace")
+    except Exception:
+        logger.warning("Text extraction failed for %s", filename, exc_info=True)
+        return (
+            "error",
+            "Could not read that file. Make sure it is a valid, unencrypted PDF or DOCX.",
+            "",
+        )
+
+    text = re.sub(r"[ \t]+\n", "\n", text).strip()
+    if not text:
+        return (
+            "needs_input",
+            "No text could be extracted. Scanned or image-only PDFs are not supported - export a text-based copy.",
+            "",
+        )
+    return None, "", text
+
+
+@trace_workflow("document-extract", trace_io=True)
+async def extract_document_text(filename: str, content: bytes) -> DocumentExtractResponse:
+    """Session-free text extraction for the cover-letter studio's resume and
+    job-description uploads: nothing is written to any session memory."""
+    started_at = time.perf_counter()
+    error_status, message, text = _read_upload_text(filename, content, noun="document")
+    status = error_status or "success"
+    return DocumentExtractResponse(
+        filename=filename,
+        text=text,
+        characters=len(text),
+        status=status,
+        message=message or f"Extracted {len(text)} characters from {filename}.",
+        trace=_trace("/documents/extract", "DOCUMENT_EXTRACT", status, started_at),
+    )
+
+
 @trace_workflow("resume-upload", trace_io=True)
 async def extract_resume_upload(
     session_id: str | None,
@@ -1230,41 +1401,9 @@ async def extract_resume_upload(
         )
 
     extension = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
-    if extension == ".doc":
-        return _respond(
-            "needs_input",
-            "Legacy .doc files are not supported. Save the resume as PDF or DOCX and upload again.",
-        )
-    if extension not in RESUME_UPLOAD_EXTENSIONS:
-        return _respond(
-            "needs_input",
-            "Unsupported file type. Upload the resume as PDF, DOCX, TXT, or Markdown.",
-        )
-    if len(content) > RESUME_UPLOAD_MAX_BYTES:
-        return _respond("error", "The file is larger than 5 MB. Upload a smaller resume.")
-    if not content:
-        return _respond("error", "The uploaded file is empty.")
-
-    try:
-        if extension == ".pdf":
-            resume_text = _extract_pdf_text(content)
-        elif extension == ".docx":
-            resume_text = _extract_docx_text(content)
-        else:
-            resume_text = content.decode("utf-8", errors="replace")
-    except Exception:
-        logger.warning("Resume extraction failed for %s", filename, exc_info=True)
-        return _respond(
-            "error",
-            "Could not read that file. Make sure it is a valid, unencrypted PDF or DOCX.",
-        )
-
-    resume_text = re.sub(r"[ \t]+\n", "\n", resume_text).strip()
-    if not resume_text:
-        return _respond(
-            "needs_input",
-            "No text could be extracted. Scanned or image-only PDFs are not supported - export a text-based copy.",
-        )
+    error_status, message, resume_text = _read_upload_text(filename, content, noun="resume")
+    if error_status:
+        return _respond(error_status, message)
 
     # Clear all prior facts and chat history only when the user explicitly
     # requests a fresh context. Do it after extraction succeeds so an invalid
@@ -1402,6 +1541,13 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
         )
 
     letter_type = request.letter_type if request.letter_type in ("application", "prospecting", "networking") else "application"
+
+    # Studio customization: tailor with live company research (cached per
+    # session) unless the user turned it off for this letter.
+    company_intel = None
+    if request.use_company_intel and company_name:
+        company_intel = await company_service.get_company_intel(context, company_name, job_title)
+
     cover_letter = await generate_cover_letter_with_langchain(
         job_title,
         company_name,
@@ -1409,6 +1555,10 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
         privacy_service.mask_for_llm(resume_text),
         request.tone,
         letter_type,
+        system_prompt=request.system_prompt,
+        extra_instructions=request.extra_instructions,
+        temperature=request.temperature,
+        company_intel=company_intel,
     )
     if not cover_letter:
         cover_letter = _fallback_cover_letter(
@@ -1416,6 +1566,14 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
         )
 
     context["selected_job"] = _posting_to_memory(job) if job else context.get("selected_job")
+    # Remember the draft and its target so the floating letter chat can refine
+    # it without the frontend re-sending the job context every time.
+    context["cover_letter"] = cover_letter
+    context["cover_letter_job"] = {
+        "job_title": job_title,
+        "company_name": company_name,
+        "job_description": job_description,
+    }
     SESSION_MEMORY.persist(session_id)
 
     status = "success"
@@ -1427,3 +1585,79 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
         memory=_public_memory(context),
         trace=_trace("/cover-letter/generate", "COVER_LETTER", status, started_at),
     )
+
+
+@trace_workflow("company-intel", trace_io=True)
+async def research_company(request: CompanyIntelRequest) -> CompanyIntelResponse:
+    """On-demand company research for the cover-letter studio: live internet
+    findings + LLM distillation, cached in the session like chat searches."""
+    session_id = request.session_id or "default"
+    context = SESSION_MEMORY.get(session_id)
+    company = (request.company or "").strip()
+    if not company:
+        return CompanyIntelResponse(
+            company="", status="needs_input", message="Name a company to research."
+        )
+
+    intel = await company_service.get_company_intel(context, company, request.role)
+    SESSION_MEMORY.persist(session_id)
+    if intel is None:
+        return CompanyIntelResponse(
+            company=company,
+            status="fallback",
+            message="Live research is unavailable right now; letters will generate without company intel.",
+        )
+    return CompanyIntelResponse(
+        company=company, intel=intel, status="success", message=f"Research ready for {company}."
+    )
+
+
+@trace_workflow("cover-letter-refine", trace_io=True)
+async def refine_cover_letter(request: CoverLetterRefineRequest) -> CoverLetterResponse:
+    """Apply one chat instruction from the floating letter chat to the current
+    draft. The updated letter replaces the session's stored draft, so follow-up
+    instructions keep building on the latest version."""
+    started_at = time.perf_counter()
+    session_id = request.session_id or "default"
+    context = SESSION_MEMORY.get(session_id)
+
+    def _respond(status: str, message: str, letter: str = "") -> CoverLetterResponse:
+        return CoverLetterResponse(
+            session_id=session_id,
+            cover_letter=letter,
+            status=status,
+            message=message,
+            memory=_public_memory(context),
+            trace=_trace("/cover-letter/refine", "COVER_LETTER_REFINE", status, started_at),
+        )
+
+    instruction = (request.instruction or "").strip()
+    current_letter = (request.cover_letter or context.get("cover_letter") or "").strip()
+    if not current_letter:
+        return _respond("needs_input", "Generate a cover letter first, then ask me to change it.")
+    if not instruction:
+        return _respond(
+            "needs_input", "Tell me what to change (e.g. 'make it shorter', 'mention my AWS work').",
+            letter=current_letter,
+        )
+
+    job_facts = context.get("cover_letter_job") or {}
+    selected_job = context.get("selected_job") or {}
+    updated = await refine_cover_letter_with_langchain(
+        current_letter,
+        instruction,
+        job_facts.get("job_title") or selected_job.get("title") or "",
+        job_facts.get("company_name") or selected_job.get("company") or "",
+        job_facts.get("job_description") or selected_job.get("summary") or "",
+        privacy_service.mask_for_llm(context.get("resume_text") or ""),
+    )
+    if not updated:
+        return _respond(
+            "fallback",
+            "I couldn't reach the language model, so the letter is unchanged. Try again in a moment.",
+            letter=current_letter,
+        )
+
+    context["cover_letter"] = updated
+    SESSION_MEMORY.persist(session_id)
+    return _respond("success", "Updated the letter.", letter=updated)

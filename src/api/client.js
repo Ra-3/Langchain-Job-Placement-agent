@@ -39,6 +39,7 @@ const normalizeMemory = (memory = {}) => ({
   role: memory.role || "",
   city: memory.city || memory.location || "",
   experience: memory.experience || "",
+  targetCompany: memory.target_company || memory.targetCompany || "",
   resumeText: memory.resume_text || memory.resumeText || "",
   extractedSkills: memory.extracted_skills || memory.extractedSkills || [],
   jobsViewed: (memory.jobs_viewed || memory.jobsViewed || []).map(normalizeJob),
@@ -97,6 +98,10 @@ const adaptChat = (response) => {
     jobs: Array.isArray(response.jobs) ? response.jobs.map(normalizeJob) : undefined,
     analysis: response.analysis,
     letter: response.letter,
+    company: response.company || undefined,
+    questions: Array.isArray(response.questions) && response.questions.length
+      ? response.questions
+      : undefined,
     memoryPatch: normalizeMemory(response.memory),
     trace: normalizeTrace(response.trace, "/chat", route, status),
   };
@@ -279,9 +284,38 @@ export const api = {
       {
         session_id: payload.sessionId,
         job: payload.job,
+        job_title: payload.jobTitle,
+        company_name: payload.companyName,
+        job_description: payload.jobDescription,
         resume_text: payload.resumeText,
         tone: payload.tone || "professional",
         letter_type: payload.letterType || "application",
+        // Studio manual mode; null/undefined keeps the LangChain defaults.
+        system_prompt: payload.systemPrompt || null,
+        extra_instructions: payload.extraInstructions || null,
+        temperature: payload.temperature ?? null,
+        use_company_intel: payload.useCompanyIntel ?? true,
+      },
+      token,
+    );
+    return adaptCoverLetter(response);
+  },
+  getCoverLetterControls: (token) => requestJson("/cover-letter/controls", undefined, token, "GET"),
+  suggestCompany: (payload, token) =>
+    requestJson("/company/suggest", { query: payload.query, role: payload.role || null }, token),
+  getCompanyIntel: (payload, token) =>
+    requestJson(
+      "/company/intel",
+      { session_id: payload.sessionId, company: payload.company, role: payload.role || null },
+      token,
+    ),
+  async refineCoverLetter(payload, token) {
+    const response = await requestJson(
+      "/cover-letter/refine",
+      {
+        session_id: payload.sessionId,
+        instruction: payload.instruction,
+        cover_letter: payload.coverLetter || null,
       },
       token,
     );
@@ -289,6 +323,27 @@ export const api = {
   },
   async resetMemory(sessionId, token) {
     return requestJson(`/sessions/${encodeURIComponent(sessionId)}/memory`, undefined, token, "DELETE");
+  },
+  async getSessionMemory(sessionId, token) {
+    const response = await requestJson(
+      `/sessions/${encodeURIComponent(sessionId)}/memory`,
+      undefined,
+      token,
+      "GET",
+    );
+    return { sessionId: response.session_id, memory: normalizeMemory(response.memory) };
+  },
+  async extractDocument(payload, token) {
+    const form = new FormData();
+    form.append("file", payload.file);
+    const response = await requestMultipart("/documents/extract", form, token);
+    return {
+      status: normalizeStatus(response.status),
+      text: response.text || "",
+      characters: response.characters || 0,
+      filename: response.filename || "document",
+      message: response.message || "",
+    };
   },
 
   // ---- Personal: permanent profile -------------------------------------

@@ -49,6 +49,9 @@ class ChatIntent(BaseModel):
     ] = "greeting"
     role: Optional[str] = Field(None, description="Job title exactly as the user said it")
     location: Optional[str] = Field(None, description="City or region, if mentioned")
+    company: Optional[str] = Field(
+        None, description="Employer name when the user targets a specific company"
+    )
     follow_up: bool = Field(
         False,
         description="True only when the user is refining or continuing a previous JOB SEARCH",
@@ -63,6 +66,51 @@ class ResumeInsights(BaseModel):
     extracted_skills: List[str] = Field(default_factory=list)
     skill_gaps: List[str] = Field(default_factory=list)
     improvement_suggestions: List[str] = Field(default_factory=list)
+
+
+class SearchPlan(BaseModel):
+    """Structured output for the search-planning chain: a refined Google Jobs
+    query built from the candidate profile and any company intel."""
+
+    query: str = Field("", description="Single lowercase job-board query line")
+    alternate_query: Optional[str] = Field(
+        None, description="Broader fallback query for when the first returns nothing"
+    )
+    focus_keywords: List[str] = Field(
+        default_factory=list,
+        description="Skills/keywords to prioritize when ranking results",
+    )
+
+
+class ClarifyingQuestion(BaseModel):
+    """One question the chat UI asks the user, with tappable answer options."""
+
+    question: str
+    options: List[str] = Field(default_factory=list)
+
+
+class CompanyIntel(BaseModel):
+    """Structured output for the company-intel chain, grounded in live
+    internet findings about the target company."""
+
+    summary: str = ""
+    tech_stack: List[str] = Field(default_factory=list)
+    hiring_insights: List[str] = Field(default_factory=list)
+    search_keywords: List[str] = Field(default_factory=list)
+    tailoring_tips: List[str] = Field(default_factory=list)
+    clarifying_questions: List[ClarifyingQuestion] = Field(default_factory=list)
+
+
+class CompanySuggestion(BaseModel):
+    """Structured output for the company-name suggestion chain: the canonical
+    employer name that best matches what the user typed."""
+
+    name: str = Field("", description="Best-suited official company name")
+    reason: str = Field("", description="One short line on why this is the best match")
+    confidence: Literal["high", "medium", "low"] = "low"
+    alternatives: List[str] = Field(
+        default_factory=list, description="Other plausible companies the user may have meant"
+    )
 
 
 class InterviewPrep(BaseModel):
@@ -80,6 +128,35 @@ class InterviewPrep(BaseModel):
 _INTENT_PARSER = PydanticOutputParser(pydantic_object=ChatIntent)
 _RESUME_PARSER = PydanticOutputParser(pydantic_object=ResumeInsights)
 _INTERVIEW_PARSER = PydanticOutputParser(pydantic_object=InterviewPrep)
+_SEARCH_PLAN_PARSER = PydanticOutputParser(pydantic_object=SearchPlan)
+_COMPANY_INTEL_PARSER = PydanticOutputParser(pydantic_object=CompanyIntel)
+_COMPANY_SUGGEST_PARSER = PydanticOutputParser(pydantic_object=CompanySuggestion)
+
+
+# Single control point for sampling behaviour. Every chain looks up its
+# temperature here, so tuning creativity vs. precision is done only in this
+# LangChain layer - never from services or the API surface. Precise/structured
+# tasks stay at 0; drafting tasks get controlled headroom.
+TASK_TEMPERATURES: Dict[str, float] = {
+    "intent": 0.0,
+    "resume_insights": 0.0,
+    "interview_prep": 0.0,
+    "company_suggest": 0.0,
+    "search_plan": 0.1,
+    "company_intel": 0.2,
+    "tailor_resume": 0.3,
+    "company_research": 0.4,
+    "career_advice": 0.6,
+    "followup_email": 0.6,
+    "cover_letter": 0.7,
+    # Refinement edits an existing draft, so it gets less creative headroom
+    # than first-draft writing.
+    "cover_letter_refine": 0.4,
+}
+
+
+def _task_temperature(task: str) -> float:
+    return TASK_TEMPERATURES.get(task, 0.0)
 
 
 def _langfuse_config() -> Dict[str, Any]:
@@ -143,13 +220,16 @@ def _note_provider(message: AIMessage) -> AIMessage:
 async def _complete(
     system: str,
     user: str,
-    temperature: float = 0,
+    task: str = "default",
     history: Sequence[BaseMessage] = (),
+    temperature: Optional[float] = None,
 ) -> Optional[str]:
     """Free-text completion: prompt | llm(+fallbacks) | parser. The system and
-    user strings are passed as data, never re-parsed as templates."""
+    user strings are passed as data, never re-parsed as templates. Sampling
+    temperature comes from the task's entry in TASK_TEMPERATURES unless the
+    user explicitly overrode it (cover-letter studio manual mode)."""
 
-    llm = _failover_llm(temperature)
+    llm = _failover_llm(temperature if temperature is not None else _task_temperature(task))
     if llm is None:
         return None
 
@@ -179,12 +259,14 @@ async def _structured(
     user_template: str,
     variables: Dict[str, Any],
     parser: PydanticOutputParser,
+    task: str = "default",
     history: Sequence[BaseMessage] = (),
 ) -> Optional[BaseModel]:
     """Schema-validated completion. The parser both writes the format
-    instructions into the prompt and validates the model's reply."""
+    instructions into the prompt and validates the model's reply. Sampling
+    temperature comes from the task's entry in TASK_TEMPERATURES."""
 
-    llm = _failover_llm(0.0)
+    llm = _failover_llm(_task_temperature(task))
     if llm is None:
         return None
 
@@ -220,9 +302,61 @@ async def infer_chat_intent_with_langchain(
             "context": json.dumps(context or {}, ensure_ascii=False),
         },
         _INTENT_PARSER,
+        task="intent",
         history=history,
     )
     return result.model_dump() if isinstance(result, ChatIntent) else None
+
+
+async def plan_job_search_with_langchain(
+    role: str,
+    location: Optional[str] = None,
+    experience: Optional[str] = None,
+    skills: Optional[List[str]] = None,
+    company: Optional[str] = None,
+    company_keywords: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Turn the candidate profile (and any company intel) into a refined
+    job-board query plus a broader fallback query and ranking keywords."""
+
+    result = await _structured(
+        prompts.SEARCH_PLAN_SYSTEM,
+        prompts.SEARCH_PLAN_USER,
+        {
+            "role": role,
+            "location": location or "unspecified",
+            "experience": experience or "unspecified",
+            "skills": ", ".join(skills or []) or "unknown",
+            "company": company or "none",
+            "company_keywords": ", ".join(company_keywords or []) or "none",
+        },
+        _SEARCH_PLAN_PARSER,
+        task="search_plan",
+    )
+    return result.model_dump() if isinstance(result, SearchPlan) else None
+
+
+async def research_company_intel_with_langchain(
+    company: str,
+    role: Optional[str] = None,
+    findings: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Distill live internet findings about a company into a brief, search
+    keywords, tailoring tips, and clarifying questions for the chat UI."""
+
+    findings_block = "\n".join(f"- {finding}" for finding in (findings or []))
+    result = await _structured(
+        prompts.COMPANY_INTEL_SYSTEM,
+        prompts.COMPANY_INTEL_USER,
+        {
+            "company": company,
+            "role": role or "unspecified",
+            "findings": findings_block or "(no findings available)",
+        },
+        _COMPANY_INTEL_PARSER,
+        task="company_intel",
+    )
+    return result.model_dump() if isinstance(result, CompanyIntel) else None
 
 
 async def generate_resume_insights_with_langchain(
@@ -241,6 +375,7 @@ async def generate_resume_insights_with_langchain(
             "resume_text": resume_text,
         },
         _RESUME_PARSER,
+        task="resume_insights",
     )
     return result.model_dump() if isinstance(result, ResumeInsights) else None
 
@@ -264,7 +399,7 @@ def _career_chain() -> Optional[Any]:
     RunnableLambda buffers the whole message and would collapse astream into a
     single chunk; the Langfuse callback still records the responding model."""
 
-    llm = _failover_llm(0.6)
+    llm = _failover_llm(_task_temperature("career_advice"))
     if llm is None:
         return None
     prompt = ChatPromptTemplate.from_messages(
@@ -359,6 +494,18 @@ async def stream_career_advice_with_langchain(
             yield chunk
 
 
+def cover_letter_controls() -> Dict[str, Any]:
+    """The auto-selected generation controls, exposed so the cover-letter
+    studio popup can show (and let the user override) the real defaults."""
+    return {
+        "system_prompt": prompts.COVER_LETTER_SYSTEM,
+        "user_template": prompts.COVER_LETTER_USER,
+        "temperature": _task_temperature("cover_letter"),
+        "letter_types": prompts.COVER_LETTER_STYLES,
+        "tones": ["professional", "friendly", "confident", "enthusiastic", "formal"],
+    }
+
+
 async def generate_cover_letter_with_langchain(
     job_title: str,
     company_name: str,
@@ -366,20 +513,98 @@ async def generate_cover_letter_with_langchain(
     resume_text: str,
     tone: Optional[str] = "professional",
     letter_type: Optional[str] = "application",
+    system_prompt: Optional[str] = None,
+    extra_instructions: Optional[str] = None,
+    temperature: Optional[float] = None,
+    company_intel: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    return await _complete(
-        prompts.COVER_LETTER_SYSTEM,
-        prompts.COVER_LETTER_USER.format(
-            tone=tone or "professional",
-            letter_style=prompts.COVER_LETTER_STYLES.get(
-                letter_type or "application", prompts.COVER_LETTER_STYLES["application"]
-            ),
-            job_title=job_title,
-            company_name=company_name,
-            job_description=job_description,
-            resume_text=resume_text,
+    """First-draft cover letter. The studio can override the system prompt and
+    temperature (manual mode) and add per-company context: live company intel
+    and the user's own emphasis instructions, which always take priority."""
+
+    user_prompt = prompts.COVER_LETTER_USER.format(
+        tone=tone or "professional",
+        letter_style=prompts.COVER_LETTER_STYLES.get(
+            letter_type or "application", prompts.COVER_LETTER_STYLES["application"]
         ),
-        temperature=0.7,
+        job_title=job_title,
+        company_name=company_name,
+        job_description=job_description,
+        resume_text=resume_text,
+    )
+    if company_intel:
+        intel_lines = []
+        if company_intel.get("summary"):
+            intel_lines.append(company_intel["summary"])
+        if company_intel.get("tech_stack"):
+            intel_lines.append("Known tech stack: " + ", ".join(company_intel["tech_stack"][:8]))
+        if company_intel.get("tailoring_tips"):
+            intel_lines.extend(f"- {tip}" for tip in company_intel["tailoring_tips"][:4])
+        if intel_lines:
+            user_prompt += (
+                f"\n\nWhat live research says about {company_name} "
+                "(use it to tailor the letter, never quote it verbatim):\n"
+                + "\n".join(intel_lines)
+            )
+    if extra_instructions and extra_instructions.strip():
+        user_prompt += (
+            "\n\nInstructions from the candidate (these take priority over everything above):\n"
+            + extra_instructions.strip()
+        )
+
+    return await _complete(
+        (system_prompt or "").strip() or prompts.COVER_LETTER_SYSTEM,
+        user_prompt,
+        task="cover_letter",
+        temperature=temperature,
+    )
+
+
+async def suggest_company_name_with_langchain(
+    query: str,
+    role: Optional[str] = None,
+    findings: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolve what the user typed into the best-suited official company name.
+    The suggestion can be wrong, so callers must present it for human
+    confirmation rather than silently replacing the user's input."""
+
+    findings_block = "\n".join(f"- {finding}" for finding in (findings or []))
+    result = await _structured(
+        prompts.COMPANY_SUGGEST_SYSTEM,
+        prompts.COMPANY_SUGGEST_USER,
+        {
+            "query": query,
+            "role": role or "unspecified",
+            "findings": findings_block or "(no findings available)",
+        },
+        _COMPANY_SUGGEST_PARSER,
+        task="company_suggest",
+    )
+    return result.model_dump() if isinstance(result, CompanySuggestion) else None
+
+
+async def refine_cover_letter_with_langchain(
+    cover_letter: str,
+    instruction: str,
+    job_title: str,
+    company_name: str,
+    job_description: str,
+    resume_text: str,
+) -> Optional[str]:
+    """Apply one conversational instruction to the current cover letter draft
+    and return the full updated letter."""
+    return await _complete(
+        prompts.COVER_LETTER_REFINE_SYSTEM,
+        prompts.COVER_LETTER_REFINE_USER.format(
+            instruction=instruction,
+            job_title=job_title or "the role",
+            company_name=company_name or "the company",
+            job_description=job_description or "not provided",
+            resume_text=resume_text or "not provided",
+            cover_letter=cover_letter,
+        ),
+        task="cover_letter_refine",
     )
 
 
@@ -399,7 +624,7 @@ async def tailor_resume_with_langchain(
             job_description=job_description,
             resume_text=resume_text,
         ),
-        temperature=0.3,
+        task="tailor_resume",
     )
 
 
@@ -421,21 +646,27 @@ async def generate_interview_prep_with_langchain(
             "achievements": achievements or "none recorded",
         },
         _INTERVIEW_PARSER,
+        task="interview_prep",
     )
     return result.model_dump() if isinstance(result, InterviewPrep) else None
 
 
 async def generate_company_research_with_langchain(
-    job_title: str, company_name: str, job_description: str
+    job_title: str,
+    company_name: str,
+    job_description: str,
+    internet_findings: Optional[List[str]] = None,
 ) -> Optional[str]:
+    findings_block = "\n".join(f"- {finding}" for finding in (internet_findings or []))
     return await _complete(
         prompts.COMPANY_RESEARCH_SYSTEM,
         prompts.COMPANY_RESEARCH_USER.format(
             job_title=job_title,
             company_name=company_name,
             job_description=job_description,
+            internet_findings=findings_block or "(none)",
         ),
-        temperature=0.4,
+        task="company_research",
     )
 
 
@@ -450,5 +681,5 @@ async def generate_followup_email_with_langchain(
             applied_date=applied_date,
             context=context or "no extra context",
         ),
-        temperature=0.6,
+        task="followup_email",
     )

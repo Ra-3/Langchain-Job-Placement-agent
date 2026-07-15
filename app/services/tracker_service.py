@@ -11,6 +11,7 @@ reminder five days out (if none is pending).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime, timedelta
@@ -24,7 +25,7 @@ from app.clients.langchain_client import (
 )
 from app.db.database import session_scope
 from app.db.models import APPLICATION_STATUSES, Achievement, Application, Reminder, ResumeVersion, now
-from app.services import privacy_service
+from app.services import company_service, privacy_service
 from app.services.matching_service import evidence_match
 
 logger = logging.getLogger(__name__)
@@ -403,7 +404,11 @@ async def generate_asset(application_id: int, kind: str, tone: str | None = None
         result_key = "interview_prep"
 
     elif kind == "research":
-        result = await generate_company_research_with_langchain(title, company, description)
+        # Ground the brief in live internet findings when SerpAPI is available.
+        findings = await asyncio.to_thread(company_service.fetch_company_findings, company, title)
+        result = await generate_company_research_with_langchain(
+            title, company, description, internet_findings=findings
+        )
         if not result:
             used_fallback = True
             result = _fallback_research(snapshot)
