@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   BadgeCheck,
   BellPlus,
@@ -52,7 +54,7 @@ function formatDate(value) {
   }
 }
 
-export default function TrackerView({ auth }) {
+export default function TrackerView({ auth, onNavigate, navigationRequest }) {
   const getToken = useAccessToken(auth);
   const { notify } = useToast();
   const [board, setBoard] = useState(null);
@@ -63,6 +65,7 @@ export default function TrackerView({ auth }) {
   const [form, setForm] = useState({});
   const [reminderDays, setReminderDays] = useState("3");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const handledNavigationRequest = useRef(null);
 
   const fail = (title) => (error) =>
     notify({ title, description: error.message, intent: "danger" });
@@ -83,7 +86,7 @@ export default function TrackerView({ auth }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openApplication = async (id) => {
+  const openApplication = async (id, initialTab = "overview") => {
     setBusy(`open-${id}`);
     try {
       const token = await getToken();
@@ -96,7 +99,7 @@ export default function TrackerView({ auth }) {
         recruiter_contact: data.application.recruiter_contact || "",
         source_url: data.application.source_url || "",
       });
-      setTab("overview");
+      setTab(DRAWER_TABS.some((item) => item.id === initialTab) ? initialTab : "overview");
       setConfirmDelete(false);
     } catch (error) {
       fail("Could not open the application")(error);
@@ -104,6 +107,15 @@ export default function TrackerView({ auth }) {
       setBusy(null);
     }
   };
+
+  useEffect(() => {
+    if (!navigationRequest?.applicationId || !navigationRequest.requestId) return;
+    if (handledNavigationRequest.current === navigationRequest.requestId) return;
+    handledNavigationRequest.current = navigationRequest.requestId;
+    openApplication(navigationRequest.applicationId, navigationRequest.tab);
+    // openApplication is intentionally driven only by a new shell navigation request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigationRequest?.requestId]);
 
   const patchApplication = async (patch, label) => {
     if (!detail) return;
@@ -193,14 +205,27 @@ export default function TrackerView({ auth }) {
     <div className="pv-shell">
       <header className="pv-header">
         <div>
-          <p className="eyebrow">Application pipeline</p>
-          <h1>Tracker</h1>
+          <p className="eyebrow">Step 5 of 6 · Applications pipeline</p>
+          <h1>Applications pipeline</h1>
+          <p className="pv-muted">
+            Move each opportunity from saved to offer with its evidence, documents, and next action together.
+          </p>
         </div>
         <div className="pv-header-actions">
+          {onNavigate && (
+            <button className="button secondary" type="button" onClick={() => onNavigate("cover")}>
+              <ArrowLeft size={15} /> Cover letters
+            </button>
+          )}
           <span className="status-pill">{total} application{total === 1 ? "" : "s"}</span>
           <button className="button secondary" type="button" onClick={refreshBoard}>
             <RefreshCcw size={15} /> Refresh
           </button>
+          {onNavigate && (
+            <button className="button" type="button" onClick={() => onNavigate("prep")}>
+              Prep &amp; follow-up <ArrowRight size={15} />
+            </button>
+          )}
         </div>
       </header>
 
@@ -208,9 +233,19 @@ export default function TrackerView({ auth }) {
         <div className="empty-state pv-empty">
           <Search size={24} />
           <p>
-            No applications yet. Save jobs from the Agent chat or from your daily digest in
-            the Searches tab — each one gets its own workspace here.
+            No applications yet. Find a role in Agent Chat or save one from your job digest;
+            each opportunity gets a workspace here.
           </p>
+          {onNavigate && (
+            <div className="pv-row">
+              <button className="button" type="button" onClick={() => onNavigate("agent")}>
+                <Search size={15} /> Find jobs
+              </button>
+              <button className="button secondary" type="button" onClick={() => onNavigate("resumes")}>
+                <ArrowLeft size={15} /> Review resume
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -32,6 +32,10 @@ class ChatResponse(BaseModel):
     jobs: List["JobPosting"] = []
     analysis: Optional[Dict[str, Any]] = None
     letter: Optional[str] = None
+    letter_meta: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Cover-letter context for the UI: job_title, company_name, job_link, optimization_tips",
+    )
     company: Optional[str] = Field(None, description="Target company for this turn, if any")
     questions: List[Dict[str, Any]] = Field(
         default_factory=list,
@@ -56,11 +60,18 @@ class JobPosting(BaseModel):
     company: Optional[str] = None
     location: Optional[str] = None
     summary: Optional[str] = None
+    description: Optional[str] = Field(
+        None,
+        description="Complete description supplied by the job provider; summary remains card-sized.",
+    )
     requirements: List[str] = []
     match: Optional[int] = None
     salary: Optional[str] = None
     link: Optional[str] = None
     url: Optional[str] = None
+    source: Optional[str] = Field(
+        None, description="Job portal the posting came from (e.g. LinkedIn, Naukri, Adzuna)"
+    )
 
 
 class JobSearchResponse(BaseModel):
@@ -82,6 +93,11 @@ class ResumeAnalysisRequest(BaseModel):
     resume_text: str = Field(..., description="Full resume text pasted by the user")
     target_role: Optional[str] = None
     jobs: List[JobPosting] = []
+    job: Optional[JobPosting] = Field(
+        None,
+        description="Single job to target: the analysis benchmarks against THIS posting "
+        "and returns a requirement-by-requirement evidence match",
+    )
     analysis_type: Optional[str] = Field(
         None,
         description="Analysis mode: ats | keywords | formatting | human (default: full review)",
@@ -121,6 +137,13 @@ class ResumeAnalysisResponse(BaseModel):
     route: str = "RESUME_ANALYSIS"
     message: Optional[str] = None
     compared_jobs: int = 0
+    match: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Job-targeted evidence match (score, per-requirement rows, gaps) "
+        "when a single job was provided",
+    )
+    job_title: Optional[str] = Field(None, description="Title of the targeted job, when provided")
+    company_name: Optional[str] = Field(None, description="Company of the targeted job, when provided")
     memory: Dict[str, Any] = {}
     trace: Optional[TraceMetadata] = None
 
@@ -195,6 +218,15 @@ class CoverLetterResponse(BaseModel):
     status: str = "success"
     route: str = "COVER_LETTER"
     message: Optional[str] = None
+    job_title: Optional[str] = Field(None, description="Role the letter targets")
+    company_name: Optional[str] = Field(None, description="Company the letter targets")
+    job_link: Optional[str] = Field(
+        None, description="Job-board posting URL for the targeted job, when known"
+    )
+    optimization_tips: List[str] = Field(
+        default_factory=list,
+        description="Evidence-grounded ways to strengthen this letter for this posting",
+    )
     memory: Dict[str, Any] = {}
     trace: Optional[TraceMetadata] = None
 

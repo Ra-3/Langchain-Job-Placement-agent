@@ -160,6 +160,13 @@ def update_application(application_id: int, patch: dict[str, Any]) -> dict[str, 
         if application is None:
             raise TrackerError("Application not found.")
 
+        if (
+            "resume_version_id" in patch
+            and patch["resume_version_id"] is not None
+            and db.get(ResumeVersion, patch["resume_version_id"]) is None
+        ):
+            raise TrackerError("Resume version not found.")
+
         for field in _EDITABLE_FIELDS:
             if field in patch:
                 setattr(application, field, patch[field])

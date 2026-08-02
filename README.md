@@ -12,7 +12,7 @@ Built with **FastAPI + LangChain (LCEL)** on the backend, **React + Vite** on th
 - **Live job discovery** — 10 real Google Jobs listings per search with title, company, location, summary, posting link, and a personalized match score (35–98) computed from role fit, location fit, and resume-skill overlap.
 - **Resume analysis** — paste text or upload **PDF/DOCX/TXT/MD**; skills are extracted, compared against viewed jobs, and gaps returned with improvement suggestions. A Markdown report is downloadable from the UI.
 - **Cover letter generation** — tailored to the selected job and stored resume, with tone control.
-- **Three memory levels, all persistent (SQLite)** — a permanent profile (contact details, skills, preferred roles/locations, salary expectations — auto-fed by resume analysis), session memory that survives backend restarts, and per-application memory. Swap to PostgreSQL later by setting `DATABASE_URL`.
+- **Three persistent memory levels in local PostgreSQL** — a permanent profile (contact details, skills, preferred roles/locations, salary expectations — auto-fed by resume analysis), session memory that survives backend restarts, and per-application memory.
 - **Application tracker** — Kanban pipeline (Discovered → Saved → Preparing → Applied → Interview → Offer → Rejected). Saving a job snapshots the posting (listings disappear), deduplicates by company/title/location/URL, and moving to *Applied* stamps the date and auto-creates a follow-up reminder.
 - **Per-job workspace** — every application carries its own evidence-based match table, cover letter, interview prep, company research brief, follow-up email, recruiter details, and notes.
 - **Evidence-based matching** — requirement → resume evidence → strong/partial/gap for every posting requirement, with a confidence level and a plain-language explanation. No resume, no invented score.
@@ -20,7 +20,7 @@ Built with **FastAPI + LangChain (LCEL)** on the backend, **React + Vite** on th
 - **Scheduled searches + daily digest** — saved search profiles run on an interval via a local scheduler; only genuinely new, deduplicated jobs land in the digest, from which one click promotes a job into the tracker.
 - **Interview preparation** — likely technical/behavioral questions from the actual job description, questions to ask, and STAR stories built from a reusable achievement library.
 - **Reminders + calendar export** — follow-up reminders with due dates; each exports as a standard `.ics` event so no calendar API access is ever granted.
-- **Privacy first** — everything is stored in a local SQLite file; optional PII masking strips emails/phones/links/your name from resume text before any LLM call; a data inventory page and a "delete all my data" switch.
+- **Privacy first** — application and pgvector data share one local PostgreSQL database; optional PII masking strips emails/phones/links/your name from resume text before any LLM call; a data inventory page and a transactional "delete all my data" switch.
 - **Provider failover** — Gemini is primary; requests transparently retry on Groq when Gemini fails (e.g. free-tier quota); deterministic fallbacks keep every endpoint functional with no LLM at all.
 - **Observability** — every request is a Langfuse trace with session/user attribution, nested LCEL generations (model + token usage), and the SerpAPI call as a tool span.
 - **Auth0** — SPA login on the frontend; mandatory JWT validation (JWKS, RS256) on every protected backend endpoint.
@@ -42,6 +42,11 @@ Pass/fail decision gates for each workflow:
 ### 1. Backend
 
 ```bash
+brew install postgresql@15 pgvector
+brew services start postgresql@15
+createdb jobagent_knowledge                 # safe to skip when it already exists
+psql -d jobagent_knowledge -c 'CREATE EXTENSION IF NOT EXISTS vector;'
+
 python3 -m pip install -r requirements.txt
 python3 run_server.py           # serves http://127.0.0.1:8000 (API under /api)
 ```
@@ -60,15 +65,31 @@ npm run dev                     # serves http://127.0.0.1:5173
 Copy `.env.example` to `.env`:
 
 ```bash
+DATABASE_URL=postgresql+psycopg://localhost:5432/jobagent_knowledge
+
 GEMINI_API_KEY=your-google-ai-studio-key
 GEMINI_MODEL_NAME=gemini-2.5-flash
 GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 
 GROQ_API_KEY=your-groq-api-key                # optional failover provider
-GROQ_MODEL_NAME=llama-3.3-70b-versatile
+GROQ_MODEL_NAME=qwen/qwen3.6-27b              # Qwen: reasoning + strong generation
 GROQ_BASE_URL=https://api.groq.com/openai/v1
 
 SERPAPI_API_KEY=your-serpapi-key              # enables live Google Jobs results
+                                              # (indexes LinkedIn, Naukri, Indeed & more;
+                                              # the source portal shows on each job card)
+
+# RAG shares DATABASE_URL. Company pages are chunked and embedded beside the
+# application tables; distilled company briefs are cached with a TTL.
+GEMINI_EMBED_MODEL=gemini-embedding-2         # embeddings quota is separate from generation
+COMPANY_BRIEF_TTL_DAYS=7
+
+# Optional extra job portals - merged and deduped with Google Jobs results.
+# Note: LinkedIn and Naukri have no public job-search APIs; JSearch (RapidAPI)
+# aggregates LinkedIn/Indeed/Glassdoor postings, Adzuna is a public API.
+JSEARCH_API_KEY=your-rapidapi-key             # https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch
+ADZUNA_APP_ID=your-adzuna-app-id              # https://developer.adzuna.com/
+ADZUNA_APP_KEY=your-adzuna-app-key
 
 LANGFUSE_PUBLIC_KEY=pk-lf-...
 LANGFUSE_SECRET_KEY=sk-lf-...
@@ -87,8 +108,26 @@ Notes:
 - **Auth0**: create a Single Page Application and an API. Add `http://127.0.0.1:5173` (and `:8000`) to Allowed Callback URLs, Logout URLs, and Web Origins. No client secret is needed — the SPA uses public PKCE flow and the backend validates JWTs against the tenant JWKS. When `AUTH0_DOMAIN`/`AUTH0_AUDIENCE` are unset, auth stays disabled for local development.
 - **SerpAPI**: without a key, job search returns a friendly no-results fallback; everything else keeps working.
 - **Langfuse**: tracing activates when both keys are set; observations flush on shutdown.
-- **Persistence**: data lives in `data/jobagent.db` (SQLite, git-ignored) by default. Set `DATABASE_URL` to any SQLAlchemy URL — e.g. `postgresql+psycopg://user:pass@host/db` — to upgrade to PostgreSQL with no code changes.
+- **Persistence**: `DATABASE_URL` defaults to the local `jobagent_knowledge` PostgreSQL database. The same database holds profiles, sessions, applications, and pgvector company research, so backup and deletion have one boundary.
 - **Scheduler**: saved searches run in-process while the backend is up (checks every 15 minutes for due searches). Set `JOB_SCHEDULER_ENABLED=0` to turn it off.
+
+### Migrating an existing SQLite workspace
+
+Stop the backend first and activate the project virtual environment. Back up
+both stores before importing:
+
+```bash
+cp data/jobagent.db data/jobagent.before-postgres.db
+pg_dump -d jobagent_knowledge -Fc -f data/jobagent_knowledge.before-migration.dump
+
+python3 scripts/migrate_sqlite_to_postgres.py --dry-run
+python3 scripts/migrate_sqlite_to_postgres.py
+```
+
+The importer refuses a non-empty PostgreSQL application schema, copies rows in
+foreign-key order, resets sequences, and verifies per-table counts. Existing
+`company_docs` and `company_briefs` pgvector rows are preserved, and the legacy
+`data/jobagent.db` file is never modified or deleted.
 
 ## Sample Workflows
 

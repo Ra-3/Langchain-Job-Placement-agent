@@ -223,6 +223,20 @@ def test_master_resume_cannot_be_deleted():
     assert response.status_code == 400
 
 
+def test_application_rejects_unknown_resume_version():
+    application = client.post(
+        "/api/applications", json={"job": SAMPLE_JOB}
+    ).json()["application"]
+
+    response = client.patch(
+        f"/api/applications/{application['id']}",
+        json={"resume_version_id": 999_999},
+    )
+
+    assert response.status_code == 404
+    assert "resume version not found" in response.json()["detail"].lower()
+
+
 # --- Evidence matching -------------------------------------------------------------
 
 

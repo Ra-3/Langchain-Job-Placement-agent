@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   Building2,
   CheckCircle2,
   Copy,
   Download,
   Loader2,
   Mail,
+  Maximize2,
   Paperclip,
   RefreshCcw,
   Send,
@@ -14,7 +17,10 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
-import { getRegisteredSession } from "../api/sessionRegistry";
+import {
+  getRegisteredSelectedJob,
+  getRegisteredSession,
+} from "../api/sessionRegistry";
 import { coverLetterTypes } from "../data/coverLetterTypes";
 import { useToast } from "./ToastProvider";
 import useAccessToken from "./useAccessToken";
@@ -184,7 +190,243 @@ function PromptControlsDialog({ controls, overrides, onChange, onClose }) {
   );
 }
 
-export default function CoverLetterView({ auth }) {
+// Quick refinement instructions offered as one-tap chips in the compare view.
+const QUICK_TWEAKS = [
+  "Make it shorter",
+  "More formal tone",
+  "More enthusiastic",
+  "Emphasize achievements with numbers",
+  "Simplify the language",
+];
+
+/**
+ * Full-window enhancement studio: the current letter and the enhanced version
+ * side by side, with a chat to iterate. The original is never replaced until
+ * the user explicitly accepts the enhanced version.
+ */
+function LetterCompareDialog({ letter, jobTitle, company, onRefine, onApply, onClose }) {
+  const [current, setCurrent] = useState(letter);
+  const [enhanced, setEnhanced] = useState("");
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [lastInstruction, setLastInstruction] = useState("");
+  const dialogRef = useRef(null);
+  const closeButtonRef = useRef(null);
+  const returnFocusRef = useRef(null);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  useEffect(() => {
+    returnFocusRef.current = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
+
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (!busyRef.current) onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusable = Array.from(
+        dialogRef.current?.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+        ) || [],
+      );
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      returnFocusRef.current?.focus?.();
+    };
+  }, [onClose]);
+
+  const wordCount = (text) => text.trim().split(/\s+/).filter(Boolean).length;
+
+  const send = async (instructionText) => {
+    const instruction = (instructionText ?? draft).trim();
+    if (!instruction || busy) return;
+    setBusy(true);
+    try {
+      // Iterate on the enhanced version when one exists, so instructions stack.
+      const result = await onRefine(instruction, enhanced || current);
+      if (result) {
+        setEnhanced(result);
+        setLastInstruction(instruction);
+        setDraft("");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const accept = () => {
+    if (!enhanced) return;
+    setCurrent(enhanced);
+    onApply(enhanced);
+    setEnhanced("");
+    setLastInstruction("");
+  };
+
+  const discard = () => {
+    setEnhanced("");
+    setLastInstruction("");
+  };
+
+  return (
+    <div
+      className="memory-dialog-backdrop letter-compare-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <section
+        ref={dialogRef}
+        className="memory-dialog letter-compare-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="letter-compare-title"
+        aria-describedby="letter-compare-description"
+        aria-busy={busy}
+      >
+        <header className="letter-compare-header">
+          <div>
+            <span className="letter-compare-kicker">
+              <Sparkles size={14} /> Full-screen editing workspace
+            </span>
+            <h2 id="letter-compare-title">Compare and enhance your cover letter</h2>
+            <p id="letter-compare-description">
+              {jobTitle || company ? (
+                <>
+                  Tailoring {jobTitle || "this application"}
+                  {company ? ` for ${company}` : ""}. Your current draft stays unchanged until
+                  you accept an enhanced version.
+                </>
+              ) : (
+                "Your current draft stays unchanged until you accept an enhanced version."
+              )}
+            </p>
+          </div>
+          <button
+            ref={closeButtonRef}
+            className="button secondary letter-compare-close"
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close enhancement workspace"
+          >
+            <X size={16} /> Exit full screen
+          </button>
+        </header>
+
+        <div className="letter-compare-grid">
+          <div className="letter-compare-pane">
+            <header>
+              <strong>Current letter</strong>
+              <span>{wordCount(current)} words</span>
+            </header>
+            <pre>{current}</pre>
+          </div>
+          <div className={`letter-compare-pane enhanced${enhanced ? "" : " empty"}`}>
+            <header>
+              <strong>Enhanced letter</strong>
+              {enhanced ? (
+                <span>
+                  {wordCount(enhanced)} words · “{lastInstruction}”
+                </span>
+              ) : (
+                <span>waiting for your instruction</span>
+              )}
+            </header>
+            {enhanced ? (
+              <>
+                <pre>{enhanced}</pre>
+                <div className="letter-compare-accept">
+                  <button className="button tiny" type="button" onClick={accept}>
+                    <CheckCircle2 size={14} /> Use this version
+                  </button>
+                  <button className="button ghost tiny" type="button" onClick={discard}>
+                    Discard
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="letter-compare-placeholder">
+                {busy
+                  ? "Enhancing…"
+                  : "Pick a quick tweak or type an instruction — the enhanced draft lands here for comparison."}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <footer className="letter-compare-footer">
+          <div className="letter-compare-chips" aria-label="Quick enhancements">
+            {QUICK_TWEAKS.map((tweak) => (
+              <button
+                key={tweak}
+                type="button"
+                className="agent-type-chip"
+                disabled={busy}
+                onClick={() => send(tweak)}
+              >
+                {tweak}
+              </button>
+            ))}
+          </div>
+          <div className="cover-chat-input letter-compare-composer">
+            <label className="sr-only" htmlFor="letter-enhancement-instruction">
+              Enhancement instruction
+            </label>
+            <input
+              id="letter-enhancement-instruction"
+              value={draft}
+              placeholder="Tell me how to improve it — e.g. open with my strongest achievement"
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) send();
+              }}
+            />
+            <button
+              className="button"
+              type="button"
+              onClick={() => send()}
+              disabled={busy || !draft.trim()}
+            >
+              {busy ? <Loader2 className="spin" size={15} /> : <Send size={15} />}
+              {busy ? "Enhancing…" : "Enhance draft"}
+            </button>
+          </div>
+          <span className="sr-only" aria-live="polite">
+            {busy
+              ? "Creating an enhanced cover letter."
+              : enhanced
+                ? "Enhanced cover letter ready for comparison."
+                : ""}
+          </span>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+export default function CoverLetterView({ auth, onNavigate }) {
   const getToken = useAccessToken(auth);
   const { notify } = useToast();
 
@@ -203,13 +445,13 @@ export default function CoverLetterView({ auth }) {
 
   const [tone, setTone] = useState("professional");
   const [letterType, setLetterType] = useState("application");
+  const [letterTips, setLetterTips] = useState([]);
   const [length, setLength] = useState("standard");
   const [customNote, setCustomNote] = useState("");
 
   const [letter, setLetter] = useState("");
   const [generating, setGenerating] = useState(false);
-  const [refineDraft, setRefineDraft] = useState("");
-  const [refining, setRefining] = useState(false);
+  const [showCompare, setShowCompare] = useState(false);
   const [uploading, setUploading] = useState(null); // "resume" | "jd" | null
   const [syncing, setSyncing] = useState(false);
   const resumeFileRef = useRef(null);
@@ -228,14 +470,17 @@ export default function CoverLetterView({ auth }) {
       const token = await getToken();
       for (const { scope, label } of IMPORT_SCOPES) {
         const id = getRegisteredSession(scope);
-        if (!id) continue;
-        let memory;
-        try {
-          memory = (await api.getSessionMemory(id, token)).memory;
-        } catch {
-          continue;
+        const storedJob = getRegisteredSelectedJob(scope);
+        if (!id && !storedJob) continue;
+        let memory = {};
+        if (id) {
+          try {
+            memory = (await api.getSessionMemory(id, token)).memory;
+          } catch {
+            if (!storedJob) continue;
+          }
         }
-        const job = memory.selectedJob;
+        const job = storedJob || memory.selectedJob;
         if (!memory.resumeText && !job && !memory.targetCompany && !memory.role) continue;
 
         const pick = (own, incoming) =>
@@ -249,7 +494,7 @@ export default function CoverLetterView({ auth }) {
         const next = {
           company: pick(form.company, job?.company || memory.targetCompany),
           jobTitle: pick(form.jobTitle, job?.title || memory.role),
-          jobDescription: pick(form.jobDescription, job?.summary),
+          jobDescription: pick(form.jobDescription, job?.description || job?.summary),
         };
         if (next.company !== form.company) {
           setSuggestion(null);
@@ -481,6 +726,7 @@ export default function CoverLetterView({ auth }) {
       );
       if (response.letter) {
         setLetter(response.letter);
+        setLetterTips(response.letterMeta?.tips || []);
         notify({
           title: "Cover letter ready",
           description: response.assistantMessage,
@@ -500,31 +746,25 @@ export default function CoverLetterView({ auth }) {
     }
   };
 
-  const refine = async () => {
-    const instruction = refineDraft.trim();
-    if (!instruction || !letter || refining) return;
-    setRefining(true);
+  // Refinement for the side-by-side compare view: returns the enhanced text
+  // without touching the studio's current letter (accepting is the user's call).
+  const refineForCompare = async (instruction, currentText) => {
     try {
       const token = await getToken();
       const response = await api.refineCoverLetter(
-        { sessionId: studioSessionId, instruction, coverLetter: letter },
+        { sessionId: studioSessionId, instruction, coverLetter: currentText },
         token,
       );
-      if (response.status === "success" && response.letter) {
-        setLetter(response.letter);
-        setRefineDraft("");
-        notify({ title: "Letter updated", description: instruction, intent: "success" });
-      } else {
-        notify({
-          title: "Letter unchanged",
-          description: response.assistantMessage,
-          intent: "warning",
-        });
-      }
+      if (response.status === "success" && response.letter) return response.letter;
+      notify({
+        title: "Letter unchanged",
+        description: response.assistantMessage,
+        intent: "warning",
+      });
+      return null;
     } catch (error) {
-      fail("Refine failed")(error);
-    } finally {
-      setRefining(false);
+      fail("Enhancement failed")(error);
+      return null;
     }
   };
 
@@ -549,13 +789,21 @@ export default function CoverLetterView({ auth }) {
     suggestion && suggestion.name && suggestion.name.toLowerCase() !== suggestion.input.toLowerCase();
 
   return (
-    <div className="pv-shell">
+    <div className="pv-shell cover-letter-workspace">
       <header className="pv-header">
         <div>
-          <p className="eyebrow">Company-tailored letters with full prompt control</p>
-          <h1>Cover Letter Studio</h1>
+          <p className="eyebrow">Step 4 of 6 · Application documents</p>
+          <h1>Tailored cover letters</h1>
+          <p className="pv-muted">
+            Use the selected job, your resume evidence, and company context to create a focused draft.
+          </p>
         </div>
         <div className="pv-header-actions">
+          {onNavigate && (
+            <button className="button secondary" type="button" onClick={() => onNavigate("agent")}>
+              <ArrowLeft size={15} /> Jobs
+            </button>
+          )}
           <button
             className="button secondary"
             type="button"
@@ -570,6 +818,11 @@ export default function CoverLetterView({ auth }) {
             <SlidersHorizontal size={15} /> Prompt &amp; temperature
             <span className="status-pill">{overrides.mode === "manual" ? "Manual" : "Auto"}</span>
           </button>
+          {onNavigate && (
+            <button className="button" type="button" onClick={() => onNavigate("tracker")}>
+              Applications <ArrowRight size={15} />
+            </button>
+          )}
         </div>
       </header>
 
@@ -827,34 +1080,40 @@ export default function CoverLetterView({ auth }) {
 
           {letter && (
             <div className="cover-studio-output">
-              <div className="cover-studio-output-actions">
-                <button className="icon-button ghost" type="button" onClick={copyLetter} title="Copy" aria-label="Copy letter">
-                  <Copy size={15} />
-                </button>
-                <button className="icon-button ghost" type="button" onClick={downloadLetter} title="Download" aria-label="Download letter">
-                  <Download size={15} />
-                </button>
+              <div className="cover-studio-output-toolbar">
+                <div>
+                  <span>Generated draft</span>
+                  <small>{letter.trim().split(/\s+/).filter(Boolean).length} words</small>
+                </div>
+                <div className="cover-studio-output-actions">
+                  <button
+                    className="button secondary tiny cover-enhance-button"
+                    type="button"
+                    onClick={() => setShowCompare(true)}
+                  >
+                    <Sparkles size={14} /> Compare &amp; enhance <Maximize2 size={14} />
+                  </button>
+                  <button className="icon-button ghost" type="button" onClick={copyLetter} title="Copy" aria-label="Copy letter">
+                    <Copy size={15} />
+                  </button>
+                  <button className="icon-button ghost" type="button" onClick={downloadLetter} title="Download" aria-label="Download letter">
+                    <Download size={15} />
+                  </button>
+                </div>
               </div>
               <pre>{letter}</pre>
-              <div className="cover-chat-input">
-                <input
-                  value={refineDraft}
-                  placeholder="Ask for a change, e.g. make it shorter"
-                  onChange={(event) => setRefineDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") refine();
-                  }}
-                />
-                <button
-                  className="button tiny"
-                  type="button"
-                  onClick={refine}
-                  disabled={refining || !refineDraft.trim()}
-                  aria-label="Send refinement"
-                >
-                  {refining ? <Loader2 className="spin" size={13} /> : <Send size={13} />}
-                </button>
-              </div>
+              {letterTips.length > 0 && (
+                <div className="cover-studio-tips">
+                  <h4>
+                    <Sparkles size={14} /> How to optimize this letter
+                  </h4>
+                  <ul>
+                    {letterTips.map((tip) => (
+                      <li key={tip}>{tip}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -866,6 +1125,17 @@ export default function CoverLetterView({ auth }) {
           overrides={overrides}
           onChange={setOverrides}
           onClose={() => setShowControls(false)}
+        />
+      )}
+
+      {showCompare && letter && (
+        <LetterCompareDialog
+          letter={letter}
+          jobTitle={form.jobTitle}
+          company={form.company}
+          onRefine={refineForCompare}
+          onApply={(text) => setLetter(text)}
+          onClose={() => setShowCompare(false)}
         />
       )}
     </div>

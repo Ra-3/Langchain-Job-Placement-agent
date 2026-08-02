@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BadgeCheck, FileText, Loader2, UserRound } from "lucide-react";
+import { ArrowRight, BadgeCheck, FileText, Loader2, UserRound } from "lucide-react";
 import { api } from "../api/client";
 import { useToast } from "./ToastProvider";
 import useAccessToken from "./useAccessToken";
@@ -25,7 +25,7 @@ const fromCsv = (text) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-export default function ProfileView({ auth }) {
+export default function ProfileView({ auth, onNavigate }) {
   const getToken = useAccessToken(auth);
   const { notify } = useToast();
   const [form, setForm] = useState(EMPTY);
@@ -80,8 +80,10 @@ export default function ProfileView({ auth }) {
         token,
       );
       notify({ title: "Profile saved", description: "Stored permanently on this machine.", intent: "success" });
+      return true;
     } catch (error) {
       notify({ title: "Save failed", description: error.message, intent: "danger" });
+      return false;
     } finally {
       setBusy(null);
     }
@@ -105,9 +107,27 @@ export default function ProfileView({ auth }) {
     <div className="pv-shell">
       <header className="pv-header">
         <div>
-          <p className="eyebrow">Permanent memory — survives restarts and session resets</p>
-          <h1>Your Profile</h1>
+          <p className="eyebrow">Step 1 of 6 · Profile setup</p>
+          <h1>Build your career profile</h1>
+          <p className="pv-muted">
+            Set your target roles, preferences, and source resume before tailoring applications.
+          </p>
         </div>
+        {onNavigate && (
+          <div className="pv-header-actions">
+            <button
+              className="button"
+              type="button"
+              disabled={busy === "profile"}
+              onClick={async () => {
+                if (await saveProfile()) onNavigate("resumes");
+              }}
+            >
+              {busy === "profile" ? <Loader2 className="spin" size={15} /> : null}
+              Save & continue <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
       </header>
 
       {!loaded ? (
@@ -162,7 +182,7 @@ export default function ProfileView({ auth }) {
             </div>
             <label className="pv-label">
               Preferred roles <span className="pv-muted">(comma-separated)</span>
-              <input value={form.preferred_roles} onChange={set("preferred_roles")} placeholder="Backend Developer, AI Engineer" />
+              <input value={form.preferred_roles} onChange={set("preferred_roles")} placeholder="e.g. Backend Developer, Marketing Manager, Nurse" />
             </label>
             <label className="pv-label">
               Preferred locations <span className="pv-muted">(comma-separated)</span>

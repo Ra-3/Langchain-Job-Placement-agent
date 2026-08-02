@@ -46,7 +46,7 @@ SEARCH_PLAN_SYSTEM = (
 SEARCH_PLAN_USER = """Build the best Google Jobs query for this candidate.
 {format_instructions}
 Rules:
-- query: one lowercase line a job board understands, e.g. "senior python developer jobs at stripe in bengaluru".
+- query: one lowercase line a job board understands, e.g. "senior python developer jobs at stripe in bengaluru" or "registered nurse jobs in chennai". Works for any profession, not just tech.
 - Name the company in the query only when a target company is given.
 - Reflect seniority when the experience level implies it (fresher/junior/senior).
 - alternate_query: a broader variant (drop the company or use a closely related title) to run when the first query returns nothing.
@@ -74,11 +74,21 @@ COMPANY_INTEL_SYSTEM = (
 
 COMPANY_INTEL_USER = """Company: {company}
 Candidate's target role: {role}
-Live internet findings (search snippets, may be noisy or empty):
+Live internet findings - search snippets plus extracts from the company's own
+pages, each tagged with its source (may be noisy or empty):
 {findings}
 
 Produce:
 - summary: 2-3 sentences on what the company does and how it hires for roles like this.
+- what_they_do: the company's products/services, business model, and who its customers
+  are - only what the findings support.
+- role_rationale: your best grounded read on WHY a role like this exists there right
+  now (team growth, a new product or market, replacing attrition). If the findings
+  don't support a reason, leave it empty.
+- values_culture: short phrases the findings show about values, culture, or how the
+  company talks about itself.
+- recent_news: dated, concrete developments from the findings (launches, funding,
+  expansions) - newest first.
 - tech_stack: technologies and skills the findings show the company uses.
 - hiring_insights: short facts about current hiring, teams, or interview process.
 - search_keywords: keywords that would sharpen a job-board query for this company.
@@ -113,6 +123,9 @@ RESUME_INSIGHTS_USER = """Analyze this resume for the target role.
 {format_instructions}
 Analysis mode: {analysis_focus}
 Target role: {target_role}
+Target job posting - when one is given below, benchmark against THIS posting's
+description and requirements, not generic postings for the role:
+{job_context}
 Resume:
 {resume_text}"""
 
@@ -225,14 +238,17 @@ COVER_LETTER_STYLES = {
 
 
 # --- Resume tailoring (POST /resumes/tailor) ---------------------------------
-# Hard honesty constraint: the model may only reword and reorder what the
-# master resume already proves - never invent experience, metrics, or skills.
+# Hard honesty constraint: every claim must come from the master resume or an
+# achievement the user explicitly selected - never invent experience or facts.
 
 TAILOR_RESUME_SYSTEM = (
     "You tailor resumes. STRICT RULES: never invent experience, employers, dates, "
-    "metrics, certifications, or skills that are not present in the master resume. "
-    "You may only reword, reorder, emphasize, and trim existing content so it speaks "
-    "to the target job. Keep the same overall structure and roughly the same length. "
+    "metrics, certifications, or skills that are not present in the master resume or "
+    "the explicitly APPROVED PERSONAL EVIDENCE. Those two inputs are the only sources "
+    "of truth. You may incorporate an approved achievement into the resume, and may "
+    "otherwise only reword, reorder, emphasize, and trim supported content so it speaks "
+    "to the target job. Do not insert the target company's name as candidate experience. "
+    "Keep the same overall structure and roughly the same length. "
     "Output only the tailored resume text with no commentary."
 )
 
@@ -241,8 +257,41 @@ Target company: {company_name}
 Job description:
 {job_description}
 
-Master resume (the only source of truth):
+Optimize for: {tailoring_focus}
+
+Master resume (one approved source of truth):
 {resume_text}"""
+
+# Selectable tailoring targets. Every job is unique, so the user picks who the
+# tailored resume must appeal to. Keys match `style` on POST /resumes/tailor.
+TAILOR_RESUME_STYLES = {
+    "ats": (
+        "ATS screening - mirror the posting's exact keywords and phrasing for skills the "
+        "resume genuinely proves, use standard section headings (Summary, Skills, Experience, "
+        "Education), spell out abbreviations once, and keep formatting single-column and "
+        "machine-parseable. Front-load the highest-value keywords into the summary and the "
+        "first bullet of each role."
+    ),
+    "human": (
+        "A human recruiter or hiring manager skimming for 30 seconds - lead every section "
+        "with the most impressive, quantified achievement relevant to this job, tell one "
+        "coherent career story that explains why this candidate fits this role, and trim "
+        "anything that dilutes the narrative. Prioritize impact and readability over "
+        "keyword density."
+    ),
+    "networking": (
+        "A warm introduction or referral contact - open with a short, memorable summary of "
+        "who the candidate is and the one thing they are best at, keep it concise enough to "
+        "forward in an email, and surface conversation hooks (notable projects, shared "
+        "domains, communities) that make it easy for the contact to pitch this person "
+        "internally."
+    ),
+}
+
+TAILOR_RESUME_STYLE_DEFAULT = (
+    "A balanced read - strong keyword coverage for automated screening plus clear, "
+    "quantified achievements for human readers."
+)
 
 
 # --- Interview preparation (POST /applications/id/generate) ------------------

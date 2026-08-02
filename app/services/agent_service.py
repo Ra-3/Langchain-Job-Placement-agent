@@ -41,7 +41,15 @@ from app.clients.langchain_client import generate_cover_letter_with_langchain
 from app.clients.langchain_client import refine_cover_letter_with_langchain
 from app.clients.langchain_client import infer_chat_intent_with_langchain
 from app.clients.langchain_client import plan_job_search_with_langchain
-from app.services import company_service, memory_service, privacy_service, profile_service
+from app.services import (
+    company_service,
+    job_providers,
+    knowledge_service,
+    memory_service,
+    privacy_service,
+    profile_service,
+)
+from app.services.matching_service import evidence_match, format_proof_points
 
 
 logger = logging.getLogger(__name__)
@@ -163,33 +171,112 @@ SAMPLE_JOBS: list[dict[str, Any]] = [
         "salary": "6-10 LPA",
         "link": "https://example.com/jobs/brightapps-junior-software-engineer",
     },
+    {
+        "title": "Digital Marketing Specialist",
+        "company": "BrandCraft Media",
+        "location": "Mumbai",
+        "summary": "Run SEO, social media, and email campaigns end to end. Comfortable with Google Analytics and content writing.",
+        "requirements": ["SEO", "Social Media", "Google Analytics", "Content Writing", "Email Marketing"],
+        "salary": "6-11 LPA",
+        "link": "https://example.com/jobs/brandcraft-digital-marketing-specialist",
+    },
+    {
+        "title": "HR Recruiter",
+        "company": "PeopleFirst Consulting",
+        "location": "Pune",
+        "summary": "Own end-to-end hiring: sourcing, screening, and onboarding. Strong communication and CRM discipline expected.",
+        "requirements": ["Recruitment", "Onboarding", "Communication", "CRM"],
+        "salary": "4-8 LPA",
+        "link": "https://example.com/jobs/peoplefirst-hr-recruiter",
+    },
+    {
+        "title": "Accountant",
+        "company": "LedgerWise",
+        "location": "Delhi",
+        "summary": "Handle bookkeeping, GST filings, and monthly reporting. Tally and Excel fluency required; audit exposure a plus.",
+        "requirements": ["Tally", "GST", "Bookkeeping", "Excel", "Auditing"],
+        "salary": "5-9 LPA",
+        "link": "https://example.com/jobs/ledgerwise-accountant",
+    },
+    {
+        "title": "Registered Nurse",
+        "company": "CarePoint Hospitals",
+        "location": "Chennai",
+        "summary": "Provide patient care in a busy multi-speciality ward. Clinical documentation and first-aid certification required.",
+        "requirements": ["Patient Care", "Clinical", "Medical Records", "First Aid"],
+        "salary": "4-7 LPA",
+        "link": "https://example.com/jobs/carepoint-registered-nurse",
+    },
+    {
+        "title": "Graphic Designer",
+        "company": "PixelForge Studio",
+        "location": "Remote",
+        "summary": "Design brand assets and social creatives. Strong Photoshop, Illustrator, and Figma portfolio expected.",
+        "requirements": ["Photoshop", "Illustrator", "Figma", "Graphic Design"],
+        "salary": "5-10 LPA",
+        "link": "https://example.com/jobs/pixelforge-graphic-designer",
+    },
+    {
+        "title": "Sales Executive",
+        "company": "GrowthOrbit",
+        "location": "Hyderabad",
+        "summary": "Drive B2B lead generation and close deals in a fast-moving SaaS market. CRM hygiene and negotiation skills matter.",
+        "requirements": ["Sales", "Lead Generation", "Negotiation", "CRM"],
+        "salary": "5-9 LPA",
+        "link": "https://example.com/jobs/growthorbit-sales-executive",
+    },
 ]
 
+# Fallback skill vocabulary for when no LLM is reachable. Spans industries -
+# the agent serves every profession, not just tech.
 KNOWN_SKILLS = [
-    "python",
-    "fastapi",
-    "flask",
-    "django",
-    "sql",
-    "mysql",
-    "postgresql",
-    "aws",
-    "docker",
-    "langchain",
-    "rest api",
-    "git",
-    "redis",
-    "testing",
-    "pandas",
-    "excel",
-    "tableau",
+    # Software & data
+    "python", "java", "javascript", "fastapi", "flask", "django", "react",
+    "sql", "mysql", "postgresql", "aws", "docker", "langchain", "rest api",
+    "git", "redis", "testing", "pandas", "excel", "tableau", "power bi",
+    # Business & operations
+    "project management", "operations", "supply chain", "logistics",
+    "procurement", "vendor management", "ms office", "crm", "salesforce", "sap",
+    # Marketing & sales
+    "digital marketing", "seo", "social media", "content writing", "copywriting",
+    "google analytics", "email marketing", "sales", "lead generation",
+    "negotiation", "market research", "branding",
+    # Finance & HR
+    "accounting", "bookkeeping", "tally", "taxation", "gst", "payroll",
+    "financial analysis", "auditing", "budgeting", "recruitment", "onboarding",
+    "hr operations",
+    # Design & creative
+    "photoshop", "illustrator", "figma", "canva", "ui design", "ux research",
+    "video editing", "graphic design",
+    # Healthcare & education
+    "patient care", "nursing", "clinical", "pharmacy", "first aid",
+    "medical records", "curriculum", "lesson planning", "classroom management",
+    # Universal professional skills
+    "communication", "leadership", "teamwork", "problem solving",
+    "time management", "customer service", "presentation", "data entry",
 ]
 
 ROLE_GAP_HINTS = {
     "backend": ["fastapi", "docker", "aws", "testing"],
     "data": ["sql", "excel", "tableau", "pandas"],
     "python": ["fastapi", "docker", "aws", "testing"],
+    "market": ["seo", "google analytics", "content writing", "social media"],
+    "sales": ["crm", "lead generation", "negotiation", "communication"],
+    "account": ["tally", "gst", "taxation", "excel"],
+    "financ": ["financial analysis", "excel", "budgeting", "presentation"],
+    "hr": ["recruitment", "payroll", "onboarding", "communication"],
+    "recruit": ["recruitment", "onboarding", "communication", "crm"],
+    "design": ["figma", "photoshop", "ui design", "ux research"],
+    "nurse": ["patient care", "clinical", "medical records", "first aid"],
+    "teach": ["curriculum", "lesson planning", "classroom management", "communication"],
+    "operations": ["project management", "supply chain", "ms office", "crm"],
+    "support": ["customer service", "crm", "communication", "problem solving"],
+    "content": ["content writing", "seo", "copywriting", "social media"],
 }
+
+# Role-agnostic gap fallback when neither the role nor the viewed jobs
+# suggest anything specific.
+GENERIC_GAP_SKILLS = ["communication", "problem solving", "time management", "presentation"]
 
 
 def _now_iso() -> str:
@@ -291,31 +378,68 @@ def _model_to_dict(value: Any) -> dict[str, Any]:
 
 def _job_to_posting(job: dict[str, Any], index: int = 0) -> JobPosting:
     link = job.get("link") or job.get("url") or job.get("share_link")
+    if not link:
+        # Google Jobs results carry portal links in apply_options
+        # (e.g. a direct LinkedIn or Naukri apply URL).
+        for option in job.get("apply_options") or []:
+            if isinstance(option, dict) and option.get("link"):
+                link = option["link"]
+                break
+
+    # Which portal the posting came from: our providers set "source";
+    # Google Jobs results carry "via" (e.g. "via LinkedIn").
+    source = job.get("source") or job.get("via")
+    if isinstance(source, str):
+        source = re.sub(r"^via\s+", "", source.strip(), flags=re.I) or None
+    else:
+        source = None
+
     requirements = job.get("requirements") or job.get("detected_extensions") or []
     if isinstance(requirements, dict):
         # detected_extensions mixes text values with boolean flags such as
-        # work_from_home: true - render flags as their prettified key.
+        # work_from_home: true - render flags as their prettified key. Skip
+        # pure metadata (posting age, schedule) so it never reads as a skill
+        # requirement or pollutes the gap analysis.
         requirements = [
             key.replace("_", " ").capitalize() if value is True else str(value)
             for key, value in requirements.items()
-            if value
+            if value and key not in ("posted_at", "schedule_type", "salary")
         ]
     if isinstance(requirements, str):
         requirements = [requirements]
+
+    description = (
+        job.get("description")
+        or job.get("job_description")
+        or job.get("summary")
+        or job.get("snippet")
+    )
+    summary = job.get("summary") or job.get("snippet") or description
+    if isinstance(summary, str) and len(summary) > 400:
+        summary = summary[:397].rstrip() + "..."
 
     posting = JobPosting(
         id=job.get("id") or f"job-{uuid.uuid5(uuid.NAMESPACE_URL, str(job) + str(index)).hex[:8]}",
         title=job.get("title") or job.get("job_title") or "Untitled role",
         company=job.get("company") or job.get("company_name") or job.get("employer_name"),
         location=job.get("location"),
-        summary=job.get("summary") or job.get("description") or job.get("snippet"),
+        summary=summary,
+        description=description,
         requirements=requirements[:6],
         match=job.get("match"),
         salary=job.get("salary"),
         link=link,
         url=link,
+        source=source,
     )
     return posting
+
+
+def _contains_term(term: str, text: str) -> bool:
+    """Word-boundary containment ('java' must not hit 'javascript')."""
+    if not term or not text:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9+])", text))
 
 
 def _match_score(
@@ -323,32 +447,55 @@ def _match_score(
     role: str | None,
     location: str | None,
     user_skills: list[str],
-) -> int:
-    """Deterministic fit score (35-98): role fit in the title/description,
-    location fit, and overlap with the skills extracted from the user's resume."""
+) -> int | None:
+    """Deterministic fit score built from three weighted components:
+    role fit in the title/description (up to 55), overlap with the user's
+    skills (up to 35), and location fit (up to 10). Word-boundary matching
+    throughout, and no invented floor - an irrelevant job scores low instead
+    of a flattering 35%. Returns None when there is nothing to compare on."""
 
     haystack = _normalize_text(
-        " ".join([job.title or "", job.summary or "", " ".join(job.requirements or [])])
+        " ".join(
+            [
+                job.title or "",
+                job.description or job.summary or "",
+                " ".join(job.requirements or []),
+            ]
+        )
     )
     title = _normalize_text(job.title or "")
-    score = 40
 
     role_tokens = [token for token in _normalize_text(role).split() if len(token) > 2]
+    skills = [_normalize_text(skill) for skill in user_skills if isinstance(skill, str) and skill.strip()]
+    if not role_tokens and not skills:
+        return None  # nothing to compare on; don't invent a number
+
+    score = 0.0
+    weight = 0.0
+
     if role_tokens:
-        title_hits = sum(token in title for token in role_tokens) / len(role_tokens)
-        text_hits = sum(token in haystack for token in role_tokens) / len(role_tokens)
-        score += round(20 * title_hits + 5 * text_hits)
-
-    if location and _normalize_text(location) in _normalize_text(job.location or ""):
-        score += 5
-
-    skills = [skill for skill in user_skills if isinstance(skill, str) and skill.strip()]
+        title_hits = sum(_contains_term(token, title) for token in role_tokens) / len(role_tokens)
+        text_hits = sum(_contains_term(token, haystack) for token in role_tokens) / len(role_tokens)
+        # Title matches dominate: a "nurse" query matching a Nurse title is
+        # worth far more than the word appearing somewhere in the description.
+        score += 55 * (0.8 * title_hits + 0.2 * text_hits)
+        weight += 55
     if skills:
         considered = min(len(skills), 8)
-        hits = sum(1 for skill in skills if _normalize_text(skill) in haystack)
-        score += round(30 * min(hits, considered) / considered)
+        hits = sum(1 for skill in skills if _contains_term(skill, haystack))
+        score += 35 * min(hits, considered) / considered
+        weight += 35
 
-    return max(35, min(score, 98))
+    job_location = _normalize_text(job.location or "")
+    if location:
+        wanted = _normalize_text(location)
+        if _contains_term(wanted, job_location) or "remote" in job_location or "anywhere" in job_location:
+            score += 10
+        weight += 10
+
+    # Scale to the components we could actually evaluate so a missing resume
+    # doesn't depress every score.
+    return max(3, min(round(100 * score / weight), 98)) if weight else None
 
 
 def _posting_to_memory(job: JobPosting) -> dict[str, Any]:
@@ -433,12 +580,27 @@ def _filter_catalog(
 
 
 def _extract_resume_role(text: str) -> str | None:
-    """Find a likely target role near the top of a resume."""
-    role_pattern = re.compile(r"\b(developer|engineer|analyst|scientist|architect|consultant)\b", flags=re.I)
+    """Find a likely target role near the top of a resume. The noun list spans
+    industries - the agent serves every profession, not just tech."""
+    role_pattern = re.compile(
+        r"\b(developer|engineer|analyst|scientist|architect|consultant|manager|"
+        r"designer|accountant|auditor|nurse|doctor|physician|pharmacist|therapist|"
+        r"teacher|professor|tutor|trainer|lawyer|advocate|attorney|paralegal|"
+        r"marketer|recruiter|writer|editor|journalist|translator|"
+        r"administrator|coordinator|supervisor|executive|officer|specialist|"
+        r"associate|assistant|representative|technician|electrician|plumber|"
+        r"chef|driver|salesperson|receptionist|librarian|counselor|planner|"
+        r"director|producer|photographer|videographer)\b",
+        flags=re.I,
+    )
     for line in text.splitlines()[:15]:
         candidate = line.strip().strip("|-,:;")
-        if role_pattern.search(candidate) and 3 <= len(candidate) <= 60 and " with " not in candidate.lower():
-            return candidate.title()
+        # Header lines often pack role + city ("Registered Nurse - Chennai");
+        # keep only the segment that names the role.
+        for segment in re.split(r"\s+[|•–—-]\s+", candidate):
+            segment = segment.strip()
+            if role_pattern.search(segment) and 3 <= len(segment) <= 60 and " with " not in segment.lower():
+                return segment.title()
     return None
 
 
@@ -522,7 +684,9 @@ def _skill_gaps(extracted_skills: list[str], target_role: str | None, jobs: list
     required: set[str] = set()
     normalized_role = _normalize_text(target_role)
     for key, values in ROLE_GAP_HINTS.items():
-        if key in normalized_role:
+        # Prefix match at a word start so short keys like "hr" don't fire
+        # inside unrelated words.
+        if re.search(rf"\b{re.escape(key)}", normalized_role):
             required.update(values)
 
     for job in jobs:
@@ -533,7 +697,7 @@ def _skill_gaps(extracted_skills: list[str], target_role: str | None, jobs: list
                     required.add(skill)
 
     if not required:
-        required.update(["fastapi", "docker", "aws", "testing"])
+        required.update(GENERIC_GAP_SKILLS)
 
     return sorted(skill for skill in required if skill not in extracted_skills)
 
@@ -642,6 +806,86 @@ def _fallback_cover_letter(
     )
 
 
+_FULL_JD_MIN_CHARS = 600
+_FULL_JD_MAX_CHARS = 7000
+
+
+async def _full_job_description(
+    context: dict[str, Any], current_description: str | None, link: str | None
+) -> str:
+    """Ground generation in the real posting, not the job-board snippet.
+
+    When the stored description is short and we have the posting URL, fetch
+    the page and use its full text (cached per session). Falls back to the
+    snippet when the page can't be fetched or yields less than it."""
+    description = (current_description or "").strip()
+    if len(description) >= _FULL_JD_MIN_CHARS or not link:
+        return description
+    # Google Jobs share links render via JS; fetching returns consent chrome.
+    if "google.com/" in link:
+        return description
+
+    pages = context.setdefault("job_pages", {})
+    if link in pages:
+        full = pages[link]
+    else:
+        full = await asyncio.to_thread(knowledge_service.fetch_page_text, link)
+        pages[link] = full
+
+    if len(full) >= max(_FULL_JD_MIN_CHARS, len(description)):
+        return full[:_FULL_JD_MAX_CHARS]
+    return description
+
+
+def _letter_optimization_tips(
+    job_title: str,
+    company_name: str,
+    job_description: str,
+    resume_text: str,
+    requirements: list[str] | None = None,
+    intel: dict[str, Any] | None = None,
+) -> list[str]:
+    """Evidence-grounded ways to strengthen the letter for this specific
+    posting, shown next to the draft. Deterministic: built from the
+    requirement-vs-resume evidence match plus any live company intel."""
+    tips: list[str] = []
+
+    match = evidence_match(
+        resume_text,
+        {"title": job_title, "summary": job_description, "requirements": requirements or []},
+    )
+    covered = [row["requirement"] for row in match["rows"] if row["strength"] == "strong"]
+    gaps = match["gaps"]
+
+    if covered:
+        tips.append(
+            f"Lead with your proven strengths: {', '.join(covered[:3])} - the posting asks "
+            "for these and your resume has real evidence, so put them in the first paragraph."
+        )
+    if gaps:
+        tips.append(
+            f"The posting also wants {', '.join(gaps[:3])} - name your closest adjacent "
+            "experience honestly rather than skipping it; unaddressed gaps read as misses."
+        )
+
+    # Company-specific angle from live research, when available.
+    for tip in (intel or {}).get("tailoring_tips") or []:
+        if isinstance(tip, str) and tip.strip() and len(tips) < 4:
+            tips.append(f"{company_name}: {tip.strip()}")
+            break
+
+    tips.append(
+        "Mirror the posting's exact wording for skills you genuinely have - both "
+        "recruiters and ATS software look for literal matches."
+    )
+    if company_name:
+        tips.append(
+            f"Show you know {company_name} specifically: reference what the team does in "
+            "one line so the letter can't be mistaken for a mass mailing."
+        )
+    return tips[:5]
+
+
 @trace_workflow("serpapi-google-jobs", as_type="tool")
 def _search_serpapi(role: str, location: str | None, query: str | None = None) -> list[JobPosting]:
     """Live Google Jobs search. When the LangChain search planner produced a
@@ -673,6 +917,9 @@ def _search_serpapi(role: str, location: str | None, query: str | None = None) -
                 params={
                     "engine": "google_jobs",
                     "q": query,
+                    # Pin the interface language so requirements/snippets come
+                    # back in English instead of the datacenter's locale.
+                    "hl": "en",
                     "api_key": settings.serpapi_api_key,
                 },
                 timeout=8,
@@ -750,7 +997,7 @@ def _next_missing_slot(context: dict[str, Any]) -> str | None:
 
 def _slot_question(slot: str) -> str:
     return {
-        "role": "Sure, I can help you find a job! What role or job title are you looking for? (e.g. Data Analyst, Python Developer)",
+        "role": "Sure, I can help you find a job! What role or job title are you looking for? Any profession works - e.g. Data Analyst, Nurse, Accountant, Marketing Manager.",
         "location": "Great. Which city or location should I search in? (or say 'remote')",
         "experience": "Got it. How much experience do you have? You can say a number of years, or 'fresher' if you're just starting out.",
     }.get(slot, "Could you share a bit more detail?")
@@ -785,8 +1032,8 @@ def _fallback_career_advice(context: dict[str, Any]) -> str:
     return (
         f"Here's what reliably moves a job search forward{focus}:\n"
         "- Tailor your resume to each posting: mirror the top 3 skills in the description\n"
-        "- Build one small public project that proves your core skill\n"
-        "- Practice interview answers out loud - especially 'walk me through a project'\n"
+        "- Build one concrete proof of your core skill - a project, portfolio piece, or certification\n"
+        "- Practice interview answers out loud - especially 'walk me through your best work'\n"
         "- Apply within 48 hours of a posting going live; early applicants get seen\n\n"
         "Upload your resume here and I can point out specific skill gaps too."
     )
@@ -991,8 +1238,18 @@ async def _job_search_turn(state: dict[str, Any]) -> ChatResponse:
             briefed.append(key)
             if intel.get("summary"):
                 reply += f"\n\n{intel['summary']}"
+            if intel.get("role_rationale"):
+                reply += f"\n\nWhy they're likely hiring: {intel['role_rationale']}"
             if intel.get("tailoring_tips"):
                 reply += f"\n\nTip for {target_company}: {intel['tailoring_tips'][0]}"
+            sources = [url for url in intel.get("sources") or [] if isinstance(url, str)]
+            if sources:
+                hosts = []
+                for url in sources[:3]:
+                    host = url.split("/")[2].removeprefix("www.") if url.count("/") >= 2 else url
+                    if host not in hosts:
+                        hosts.append(host)
+                reply += f"\n\nResearched from: {', '.join(hosts)}"
             questions = [
                 question
                 for question in intel.get("clarifying_questions") or []
@@ -1049,12 +1306,21 @@ async def _cover_letter_turn(state: dict[str, Any]) -> ChatResponse:
     if matched_job is not None:
         context["selected_job"] = matched_job
     cover_response = await generate_cover_letter(CoverLetterRequest(session_id=session_id))
+    letter_meta = None
+    if cover_response.cover_letter:
+        letter_meta = {
+            "job_title": cover_response.job_title,
+            "company_name": cover_response.company_name,
+            "job_link": cover_response.job_link,
+            "optimization_tips": cover_response.optimization_tips,
+        }
     return ChatResponse(
         session_id=session_id,
         reply=cover_response.message or "Here is your tailored cover letter.",
         status=cover_response.status,
         route="COVER_LETTER",
         letter=cover_response.cover_letter,
+        letter_meta=letter_meta,
         memory=cover_response.memory,
         trace=_trace("/chat", "COVER_LETTER", cover_response.status, state["started_at"]),
     )
@@ -1225,6 +1491,24 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
                 _search_serpapi, request.role, request.location, query_used
             )
 
+        # Optional extra portals (JSearch aggregating LinkedIn/Indeed/
+        # Glassdoor, Adzuna's public API). Merged after Google Jobs and
+        # deduped so the same posting listed on two portals shows once.
+        if job_providers.extra_providers_configured():
+            extra = await asyncio.to_thread(
+                job_providers.extra_provider_jobs, request.role, request.location
+            )
+            seen = {
+                (_normalize_text(job.title), _normalize_text(job.company or ""))
+                for job in filtered_jobs
+            }
+            for index, raw in enumerate(extra):
+                posting = _job_to_posting(raw, index + 100)
+                key = (_normalize_text(posting.title), _normalize_text(posting.company or ""))
+                if key not in seen:
+                    seen.add(key)
+                    filtered_jobs.append(posting)
+
     # Bug 2 fix: when no live provider is configured and nothing matched, fall
     # back to sample listings so the UI is never empty during a demo.
     if not filtered_jobs and not settings.serpapi_api_key:
@@ -1242,11 +1526,37 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
     for job in filtered_jobs:
         if job.match is None:
             job.match = _match_score(job, request.role, request.location, user_skills)
-            if normalized_company and normalized_company in _normalize_text(job.company or ""):
+            if (
+                job.match is not None
+                and normalized_company
+                and normalized_company in _normalize_text(job.company or "")
+            ):
                 job.match = min(98, job.match + 10)
-    if normalized_company:
-        # Surface roles at the target company first.
-        filtered_jobs.sort(key=lambda job: job.match or 0, reverse=True)
+
+    # Relevance guard: live job boards pad results with loosely related
+    # postings. Drop jobs whose title/summary never mention the role - but
+    # only when at least 3 on-topic results remain, so a thin result set is
+    # never emptied.
+    role_tokens = [token for token in normalized_role.split() if len(token) > 2]
+    if role_tokens and len(filtered_jobs) > 3:
+        relevant = [
+            job
+            for job in filtered_jobs
+            if any(
+                _contains_term(
+                    token,
+                    _normalize_text(
+                        f"{job.title or ''} {job.description or job.summary or ''}"
+                    ),
+                )
+                for token in role_tokens
+            )
+        ]
+        if len(relevant) >= 3:
+            filtered_jobs = relevant
+
+    # Best matches first for every search, not just company-targeted ones.
+    filtered_jobs.sort(key=lambda job: job.match or 0, reverse=True)
 
     # Bug 3 fix: the frontend sends experience as a string ("4"); normalize both
     # numeric and numeric-string values to a consistent "N years" label.
@@ -1413,11 +1723,41 @@ async def extract_resume_upload(
         context = SESSION_MEMORY.get(session_id)
 
     context["resume_text"] = resume_text
+
+    # Pull the searchable facts out of the resume immediately so "find me
+    # jobs" works right after an upload without re-asking for the role.
+    # Deterministic extraction only - and never overwrite what the user
+    # already said in chat.
+    detected: list[str] = []
+    resume_role = _extract_resume_role(resume_text)
+    if resume_role and not context.get("role"):
+        context["role"] = resume_role
+        detected.append(f"role: {resume_role}")
+    resume_location = _extract_resume_location(resume_text)
+    if resume_location and not (context.get("city") or context.get("location")):
+        context["city"] = resume_location
+        context["location"] = resume_location
+        detected.append(f"location: {resume_location}")
+    resume_experience = _extract_experience(resume_text)
+    if resume_experience and not context.get("experience"):
+        context["experience"] = resume_experience
+        detected.append(f"experience: {resume_experience}")
+    resume_skills = _extract_skills(resume_text)
+    if resume_skills and not context.get("extracted_skills"):
+        context["extracted_skills"] = resume_skills
+        detected.append(f"{len(resume_skills)} skills")
+
     SESSION_MEMORY.persist(session_id)
     memory_message = "Session memory cleared. " if extension == ".pdf" and clear_memory else ""
+    detected_message = (
+        f" I picked up {', '.join(detected)} - say 'find me jobs' and I'll search with them."
+        if detected
+        else ""
+    )
     return _respond(
         "success",
-        f"{memory_message}Extracted {len(resume_text)} characters from {filename}. Ready for analysis.",
+        f"{memory_message}Extracted {len(resume_text)} characters from {filename}."
+        f"{detected_message} Ready for analysis.",
         resume_text=resume_text,
     )
 
@@ -1441,18 +1781,57 @@ async def analyze_resume(request: ResumeAnalysisRequest) -> ResumeAnalysisRespon
             trace=_trace("/resume/analyze", "RESUME_ANALYSIS", status, started_at),
         )
 
-    jobs = request.jobs or [JobPosting(**job) for job in context.get("jobs_viewed", [])]
-    inferred_role = request.target_role or context.get("role") or _extract_resume_role(resume_text)
+    # Job-targeted mode: benchmark against ONE specific posting and return a
+    # requirement-by-requirement evidence match alongside the LLM insights.
+    target_job = request.job
+    evidence: dict[str, Any] | None = None
+    job_context: str | None = None
+    if target_job is not None:
+        job_dict = _model_to_dict(target_job)
+        # Benchmark against the full posting text when only a snippet is stored.
+        enriched_summary = await _full_job_description(
+            context,
+            target_job.description or target_job.summary,
+            target_job.link or target_job.url,
+        )
+        if enriched_summary:
+            job_dict["summary"] = enriched_summary
+        evidence = evidence_match(resume_text, job_dict)
+        job_context = "\n".join(
+            part
+            for part in (
+                target_job.title + (f" at {target_job.company}" if target_job.company else ""),
+                f"Requirements: {', '.join(target_job.requirements)}" if target_job.requirements else None,
+                enriched_summary or target_job.description or target_job.summary,
+            )
+            if part
+        )
+
+    jobs = (
+        [target_job]
+        if target_job is not None
+        else request.jobs or [JobPosting(**job) for job in context.get("jobs_viewed", [])]
+    )
+    inferred_role = (
+        request.target_role
+        or (target_job.title if target_job else None)
+        or context.get("role")
+        or _extract_resume_role(resume_text)
+    )
     inferred_location = context.get("city") or context.get("location") or _extract_resume_location(resume_text)
     inferred_experience = context.get("experience") or _extract_experience(resume_text)
     analysis_type = request.analysis_type if request.analysis_type in ANALYSIS_TYPE_LABELS else None
     # Respect the privacy setting: contact details can be stripped before the
     # resume leaves the machine for an external LLM provider.
     llm_result = await generate_resume_insights_with_langchain(
-        privacy_service.mask_for_llm(resume_text), inferred_role, analysis_type
+        privacy_service.mask_for_llm(resume_text), inferred_role, analysis_type, job_context
     )
     if not llm_result:
         llm_result = _fallback_resume_insights(resume_text, inferred_role, jobs, analysis_type)
+        if evidence and evidence.get("gaps"):
+            # Targeted fallback: the posting's own unmet requirements beat
+            # generic role hints.
+            llm_result["skill_gaps"] = evidence["gaps"]
 
     extracted_skills = llm_result.get("extracted_skills", [])
     skill_gaps = llm_result.get("skill_gaps", [])
@@ -1463,7 +1842,9 @@ async def analyze_resume(request: ResumeAnalysisRequest) -> ResumeAnalysisRespon
 
     context["resume_text"] = resume_text
     context["extracted_skills"] = extracted_skills
-    if inferred_role:
+    # A one-off fit check against a specific posting must not overwrite the
+    # role the user is actually searching for.
+    if inferred_role and (target_job is None or not context.get("role")):
         context["role"] = inferred_role
     if inferred_location:
         context["city"] = inferred_location
@@ -1482,7 +1863,14 @@ async def analyze_resume(request: ResumeAnalysisRequest) -> ResumeAnalysisRespon
     SESSION_MEMORY.persist(session_id)
 
     status = "success" if jobs else "needs_context"
-    if analysis_type:
+    if target_job is not None and evidence is not None:
+        company_phrase = f" at {target_job.company}" if target_job.company else ""
+        score_phrase = f"{evidence['score']}% fit. " if evidence.get("score") is not None else ""
+        message = (
+            f"I compared your resume against {target_job.title}{company_phrase}: "
+            f"{score_phrase}{evidence.get('explanation', '')}"
+        ).strip()
+    elif analysis_type:
         message = (
             f"I ran a {ANALYSIS_TYPE_LABELS[analysis_type]} on your resume"
             + (" against the jobs you viewed." if jobs else ". Search jobs next for a sharper comparison.")
@@ -1500,6 +1888,9 @@ async def analyze_resume(request: ResumeAnalysisRequest) -> ResumeAnalysisRespon
         improvement_suggestions=improvement_suggestions,
         status=status,
         message=message,
+        match=evidence,
+        job_title=target_job.title if target_job else None,
+        company_name=target_job.company if target_job else None,
         compared_jobs=len(jobs),
         memory=_public_memory(context),
         trace=_trace("/resume/analyze", "RESUME_ANALYSIS", status, started_at),
@@ -1515,7 +1906,11 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
 
     job_title = request.job_title or (job.title if job else None)
     company_name = request.company_name or (job.company if job else None)
-    job_description = request.job_description or (job.summary if job else None)
+    job_description = request.job_description or (
+        (job.description or job.summary) if job else None
+    )
+    job_link = (job.link or job.url) if job else None
+    job_requirements = list(job.requirements or []) if job else []
     resume_text = request.resume_text or context.get("resume_text")
 
     if not job_title or not company_name or not job_description:
@@ -1542,11 +1937,23 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
 
     letter_type = request.letter_type if request.letter_type in ("application", "prospecting", "networking") else "application"
 
+    # Ground the letter in the real posting: fetch the full job description
+    # from the posting page when we only have a job-board snippet.
+    job_description = await _full_job_description(context, job_description, job_link)
+
     # Studio customization: tailor with live company research (cached per
     # session) unless the user turned it off for this letter.
     company_intel = None
     if request.use_company_intel and company_name:
         company_intel = await company_service.get_company_intel(context, company_name, job_title)
+
+    # Pre-computed alignment: verified strengths + unproven requirements, so
+    # the model writes from checked facts instead of re-deriving them.
+    letter_evidence = evidence_match(
+        resume_text,
+        {"title": job_title, "summary": job_description, "requirements": job_requirements},
+    )
+    proof_points = format_proof_points(letter_evidence)
 
     cover_letter = await generate_cover_letter_with_langchain(
         job_title,
@@ -1559,11 +1966,16 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
         extra_instructions=request.extra_instructions,
         temperature=request.temperature,
         company_intel=company_intel,
+        proof_points=proof_points,
     )
     if not cover_letter:
         cover_letter = _fallback_cover_letter(
             job_title, company_name, job_description, resume_text, request.tone, letter_type
         )
+
+    optimization_tips = _letter_optimization_tips(
+        job_title, company_name, job_description, resume_text, job_requirements, company_intel
+    )
 
     context["selected_job"] = _posting_to_memory(job) if job else context.get("selected_job")
     # Remember the draft and its target so the floating letter chat can refine
@@ -1573,15 +1985,24 @@ async def generate_cover_letter(request: CoverLetterRequest) -> CoverLetterRespo
         "job_title": job_title,
         "company_name": company_name,
         "job_description": job_description,
+        "job_link": job_link,
+        "optimization_tips": optimization_tips,
     }
     SESSION_MEMORY.persist(session_id)
 
     status = "success"
+    message = f"Drafted a tailored cover letter for {company_name}."
+    if job_link:
+        message += " The job posting link and optimization tips are included below."
     return CoverLetterResponse(
         session_id=session_id,
         cover_letter=cover_letter,
         status=status,
-        message=f"Drafted a tailored cover letter for {company_name}.",
+        message=message,
+        job_title=job_title,
+        company_name=company_name,
+        job_link=job_link,
+        optimization_tips=optimization_tips,
         memory=_public_memory(context),
         trace=_trace("/cover-letter/generate", "COVER_LETTER", status, started_at),
     )
@@ -1622,11 +2043,16 @@ async def refine_cover_letter(request: CoverLetterRefineRequest) -> CoverLetterR
     context = SESSION_MEMORY.get(session_id)
 
     def _respond(status: str, message: str, letter: str = "") -> CoverLetterResponse:
+        stored = context.get("cover_letter_job") or {}
         return CoverLetterResponse(
             session_id=session_id,
             cover_letter=letter,
             status=status,
             message=message,
+            job_title=stored.get("job_title"),
+            company_name=stored.get("company_name"),
+            job_link=stored.get("job_link"),
+            optimization_tips=list(stored.get("optimization_tips") or []),
             memory=_public_memory(context),
             trace=_trace("/cover-letter/refine", "COVER_LETTER_REFINE", status, started_at),
         )

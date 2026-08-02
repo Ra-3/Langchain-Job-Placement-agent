@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
@@ -14,15 +14,24 @@ from app.services.search_scheduler import start_scheduler, stop_scheduler
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Startup: create the local database (SQLite by default) and start the
-    # saved-search scheduler.
+    # Startup: create the local PostgreSQL application and pgvector schemas,
+    # then start the saved-search scheduler.
     init_db()
+    from app.services.knowledge_service import (
+        available as knowledge_store_available,
+        reset as close_knowledge_store,
+    )
+
+    knowledge_store_available()
     if settings.scheduler_enabled:
         start_scheduler()
-    yield
-    # Shutdown: stop the scheduler and flush any queued Langfuse observations.
-    stop_scheduler()
-    flush_langfuse()
+    try:
+        yield
+    finally:
+        # Shutdown: release background workers/connections and flush traces.
+        stop_scheduler()
+        close_knowledge_store()
+        flush_langfuse()
 
 
 app = FastAPI(
@@ -58,8 +67,16 @@ if DIST_DIR.exists():
     app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
 
 
+@app.get("/og.png", include_in_schema=False, name="social_preview")
+async def social_preview():
+    return FileResponse(DIST_DIR / "og.png", media_type="image/png")
+
+
 @app.get("/", tags=["Health"])
-async def root():
+async def root(request: Request):
     index_path = DIST_DIR / "index.html" if (DIST_DIR / "index.html").exists() else TEMPLATES_DIR / "index.html"
     html_content = index_path.read_text(encoding="utf-8")
+    if index_path.parent == DIST_DIR:
+        social_preview_url = str(request.url_for("social_preview"))
+        html_content = html_content.replace('content="/og.png"', f'content="{social_preview_url}"')
     return HTMLResponse(content=html_content)

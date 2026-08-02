@@ -4,11 +4,16 @@ import {
   ArrowUpRight,
   Bot,
   BookmarkPlus,
-  Building2,
+  BriefcaseBusiness,
   CheckCircle2,
+  ChevronRight,
+  CircleCheck,
+  Compass,
   Copy,
   Download,
+  FileCheck2,
   FileText,
+  ListChecks,
   Loader2,
   MapPin,
   Mail,
@@ -17,32 +22,57 @@ import {
   Search,
   Send,
   Sparkles,
+  Target,
   User,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 import { api } from "../api/client";
-import { registerSession } from "../api/sessionRegistry";
+import { bumpContextVersion, registerSelectedJob, registerSession } from "../api/sessionRegistry";
 import { useToast } from "./ToastProvider";
 import MemoryChoiceDialog from "./MemoryChoiceDialog";
-import jobAgentLogo from "../assets/job-agent-logo.svg";
 import { coverLetterTypes as LETTER_TYPES } from "../data/coverLetterTypes";
 
 const uuid = () =>
   globalThis.crypto?.randomUUID?.() ??
   `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
+// Suggestions only — the role field is free text, so any job title works.
+// Spread across industries so no one assumes the agent is tech-only.
 const ROLE_OPTIONS = [
+  // Software & data
   "Python Developer",
-  "Backend Developer",
   "Full Stack Developer",
-  "Frontend Developer",
   "Data Analyst",
-  "Data Engineer",
   "AI/ML Engineer",
   "DevOps Engineer",
-  "QA Engineer",
-  "Java Developer",
+  // Business & operations
+  "Project Manager",
+  "Business Analyst",
+  "Operations Manager",
+  "Customer Support Executive",
+  // Sales & marketing
+  "Digital Marketing Specialist",
+  "Sales Executive",
+  "Content Writer",
+  // Finance & HR
+  "Accountant",
+  "Financial Analyst",
+  "HR Recruiter",
+  // Design
+  "Graphic Designer",
+  "UI/UX Designer",
+  // Healthcare & education
+  "Registered Nurse",
+  "Pharmacist",
+  "Teacher",
+  // Other professions
+  "Civil Engineer",
+  "Mechanical Engineer",
+  "Legal Associate",
+  "Chef",
+  "Retail Store Manager",
 ];
 
 const LOCATION_OPTIONS = [
@@ -81,10 +111,32 @@ export const ANALYSIS_TYPES = [
   },
 ];
 
+// Who the tailored resume must appeal to — every job is unique, and the
+// choice stays in the user's hands. Ids match `style` on POST /resumes/tailor.
+export const TAILOR_STYLES = [
+  {
+    id: "ats",
+    label: "ATS screening",
+    desc: "Mirrors the posting's exact keywords with standard headings so resume-screening software scores it highly.",
+  },
+  {
+    id: "human",
+    label: "Human recruiter",
+    desc: "Leads with quantified achievements and a clear career story for a recruiter skimming 30 seconds.",
+  },
+  {
+    id: "networking",
+    label: "Networking / referral",
+    desc: "Short, memorable, forwardable — gives a contact easy hooks to pitch you internally.",
+  },
+];
+
 const busyLabels = {
   chat: "Thinking…",
   upload: "Reading your resume…",
   analyze: "Analyzing your resume…",
+  fit: "Checking your fit for this job…",
+  tailor: "Tailoring your resume…",
   cover: "Writing your cover letter…",
 };
 
@@ -92,7 +144,7 @@ function newSessionId() {
   return `agent-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export default function AgentView({ auth }) {
+export default function AgentView({ auth, initialSearch, onNavigate }) {
   const { notify } = useToast();
   const [sessionId, setSessionId] = useState(newSessionId);
 
@@ -120,13 +172,22 @@ export default function AgentView({ auth }) {
   const [jobCriteria, setJobCriteria] = useState({ role: "", location: "", experience: "" });
   const [analysisType, setAnalysisType] = useState("");
   const [letterType, setLetterType] = useState("");
-  const [lastJobs, setLastJobs] = useState([]);
+  const [expandedJob, setExpandedJob] = useState(null);
   const fileInputRef = useRef(null);
   const endRef = useRef(null);
 
   const isWorking = busy !== null;
   // Fresh conversation: only the initial welcome message, nothing sent yet.
   const isEmpty = messages.length <= 1 && !isWorking;
+
+  useEffect(() => {
+    if (!initialSearch?.requestId) return;
+    setJobCriteria((current) => ({
+      role: initialSearch.role ?? current.role,
+      location: initialSearch.location ?? current.location,
+      experience: initialSearch.experience ?? current.experience,
+    }));
+  }, [initialSearch?.requestId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -198,7 +259,12 @@ export default function AgentView({ auth }) {
       const accessToken = await getToken();
       const res = await api.sendChat({ sessionId, message: text }, accessToken);
 
-      if (Array.isArray(res.jobs) && res.jobs.length) setLastJobs(res.jobs);
+      // A fresh search resets the cross-view selection: an old pick must not
+      // shadow this search's results in the Cover Letter Studio. The backend
+      // session already tracks the new top match as its selected job.
+      if (res.route === "JOB_SEARCH" && Array.isArray(res.jobs) && res.jobs.length) {
+        registerSelectedJob("agent", null);
+      }
 
       // Show the tool step the agent took (route), then the reply + rich result.
       const toolStep = routeToTool(res.route, res.status);
@@ -211,6 +277,7 @@ export default function AgentView({ auth }) {
         jobs: res.jobs,
         analysis: res.analysis,
         letter: res.letter,
+        letterMeta: res.letterMeta,
       });
     } catch (error) {
       pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
@@ -229,15 +296,21 @@ export default function AgentView({ auth }) {
       const accessToken = await getToken();
       const res = await api.uploadResume({ sessionId, file, clearMemory }, accessToken);
       if (res.resumeText) setResumeText(res.resumeText);
+      // A new resume changes this session's context for other views (the
+      // Cover Letter Studio re-syncs when it sees the version move).
+      bumpContextVersion("agent");
       pushAgent({ kind: "text", route: res.route, status: res.status, text: res.assistantMessage });
 
       if (res.status === "success") {
-        // Let the user pick the analysis mode instead of auto-running one.
+        // Offer the next step as tappable choices: jump straight into a job
+        // search with the facts detected from the resume, or analyze it first.
         pushAgent({
-          kind: "analysis-choice",
-          route: "RESUME_ANALYSIS",
+          kind: "next-choice",
+          route: "RESUME_UPLOAD",
           status: "needs_input",
-          text: "Which analysis should I run on it?",
+          text: "What would you like to do next?",
+          nextRole: res.memoryPatch?.role || "",
+          nextCity: res.memoryPatch?.city || "",
         });
       }
     } catch (error) {
@@ -245,6 +318,16 @@ export default function AgentView({ auth }) {
     } finally {
       setBusy(null);
     }
+  };
+
+  // "Analyze my resume" from the post-upload choice: show the mode chips.
+  const showAnalysisChoice = () => {
+    pushAgent({
+      kind: "analysis-choice",
+      route: "RESUME_ANALYSIS",
+      status: "needs_input",
+      text: "Which analysis should I run on it?",
+    });
   };
 
   const runAnalysis = async (type) => {
@@ -274,11 +357,132 @@ export default function AgentView({ auth }) {
             : `${mode ? mode.label : "Resume analysis"} — search jobs to compare`,
         analysis: analysis.analysis,
       });
+      // No jobs viewed yet ("needs_context"): offer to search right away with
+      // the facts the analysis just stored.
+      if (analysis.status === "needs_context") {
+        pushAgent({
+          kind: "next-choice",
+          route: "JOB_SEARCH",
+          status: "needs_input",
+          text: "Want me to find jobs to compare it against?",
+          nextRole: analysis.memoryPatch?.role || "",
+          nextCity: analysis.memoryPatch?.city || "",
+        });
+      }
     } catch (error) {
       pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
     } finally {
       setBusy(null);
     }
+  };
+
+  // --- per-job targeting: fit report + tailored resume ---
+  const requireResume = () => {
+    if (resumeText) return true;
+    notify({
+      title: "Upload a resume first",
+      description: "I need your resume to compare or tailor it for a job.",
+      intent: "warning",
+    });
+    return false;
+  };
+
+  const handleFitReport = async (job) => {
+    if (!requireResume() || !ensureAuthed()) return;
+    registerSelectedJob("agent", job);
+    pushUser(`How well does my resume fit ${job.title} at ${job.company}?`);
+    setBusy("fit");
+    try {
+      const accessToken = await getToken();
+      const res = await api.analyzeResume({ sessionId, resumeText, job }, accessToken);
+      pushAgent({
+        kind: "reply",
+        route: "RESUME_ANALYSIS",
+        status: res.status,
+        text: res.assistantMessage,
+        toolStep: `Fit report — ${job.title} at ${job.company}`,
+        fit: {
+          job,
+          match: res.match,
+          gaps: res.analysis?.gaps || [],
+          suggestions: res.analysis?.suggestions || [],
+        },
+      });
+    } catch (error) {
+      pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Tailoring is per-job AND per-audience: the user picks who it must appeal to.
+  const promptTailorStyle = (job) => {
+    if (!requireResume()) return;
+    registerSelectedJob("agent", job);
+    pushUser(`Tailor my resume for ${job.title} at ${job.company}.`);
+    pushAgent({
+      kind: "tailor-choice",
+      route: "RESUME_TAILOR",
+      status: "needs_input",
+      text: "Every job is unique — who should this version of your resume appeal to?",
+      job,
+    });
+  };
+
+  const handleTailorResume = async (job, style) => {
+    if (!requireResume() || !ensureAuthed()) return;
+    const styleMeta = TAILOR_STYLES.find((entry) => entry.id === style);
+    setBusy("tailor");
+    try {
+      const accessToken = await getToken();
+      const res = await api.tailorResume(
+        {
+          job: {
+            title: job.title,
+            company: job.company,
+            job_description: job.description || job.summary,
+            requirements: job.requirements,
+            link: job.link || job.url || "",
+          },
+          resume_text: resumeText,
+          style,
+        },
+        accessToken,
+      );
+      pushAgent({
+        kind: "reply",
+        route: "RESUME_TAILOR",
+        status: res.used_fallback ? "fallback" : "success",
+        text: res.note,
+        toolStep: `Tailored for ${styleMeta ? styleMeta.label.toLowerCase() : "this job"} — ${job.company}`,
+        tailored: {
+          content: res.proposed_content,
+          job,
+          styleLabel: styleMeta ? styleMeta.label : "Balanced",
+          usedFallback: Boolean(res.used_fallback),
+        },
+      });
+    } catch (error) {
+      pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const copyTailored = async (content) => {
+    await navigator.clipboard.writeText(content);
+    notify({ title: "Copied", description: "Tailored resume copied to clipboard.", intent: "success" });
+  };
+
+  const downloadTailored = (content, job) => {
+    const blob = new Blob([content], { type: "text/plain" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    const safe = (job?.company || "job").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    link.download = `tailored-resume-${safe}.txt`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    notify({ title: "Downloaded", description: "Tailored resume saved.", intent: "success" });
   };
 
   const handleUpload = (event) => {
@@ -302,6 +506,7 @@ export default function AgentView({ auth }) {
 
   const handleCoverLetter = async (job, type = "application") => {
     if (!ensureAuthed()) return;
+    registerSelectedJob("agent", job);
     const style = LETTER_TYPES.find((entry) => entry.id === type);
     pushUser(
       `Write a ${style ? style.label.toLowerCase() : ""} cover letter for ${job.title} at ${job.company}.`,
@@ -324,6 +529,9 @@ export default function AgentView({ auth }) {
             : `Couldn't draft letter for ${job.company}`,
         letter: res.letter,
         letterJob: job,
+        letterMeta: res.letterMeta?.jobLink
+          ? res.letterMeta
+          : { ...res.letterMeta, jobLink: job.link || job.url || "" },
       });
     } catch (error) {
       pushAgent({ kind: "text", route: "ERROR", status: "error", text: error.message });
@@ -333,47 +541,68 @@ export default function AgentView({ auth }) {
   };
 
   const promptCoverLetterType = (job) => {
+    registerSelectedJob("agent", job);
     setLetterType("");
     pushUser(`Selected ${job.title} at ${job.company}.`);
     pushAgent({
       kind: "cover-choice",
       route: "COVER_LETTER",
       status: "needs_input",
-      text: "Which type of cover letter should I generate?",
+      text: "This role is now your active application. Choose the letter you want to prepare next.",
       job,
     });
   };
 
   const submitJobSearch = () => {
     const { role, location, experience } = jobCriteria;
-    if (!role || !location || !experience) return;
-    const experiencePhrase =
-      experience === "Fresher" ? "I'm a fresher" : `I have ${experience} of experience`;
-    handleSend(`Find ${role} jobs in ${location}, ${experiencePhrase}.`);
+    if (!role.trim()) return;
+    // Experience is optional — the backend never blocks a search on it.
+    const locationPhrase = location.trim() ? ` in ${location.trim()}` : "";
+    const experiencePhrase = !experience
+      ? ""
+      : experience === "Fresher"
+        ? ", I'm a fresher"
+        : `, I have ${experience} of experience`;
+    handleSend(`Find ${role.trim()} jobs${locationPhrase}${experiencePhrase}.`);
   };
 
-  const handleSaveJob = async (job) => {
-    if (!ensureAuthed()) return;
+  const handleSaveJob = async (job, { quiet = false } = {}) => {
+    if (!ensureAuthed()) return false;
+    // Any job-specific action makes that job the active cross-view selection.
+    registerSelectedJob("agent", job);
     try {
       const accessToken = await getToken();
       const res = await api.createApplication({ job, session_id: sessionId }, accessToken);
-      notify({
-        title: res.created ? "Saved to tracker" : "Already in your tracker",
-        description: res.created
-          ? `${job.title} at ${job.company} now has its own workspace in the Tracker tab.`
-          : "This job was saved earlier — open it from the Tracker tab.",
-        intent: "success",
-      });
+      if (!quiet) {
+        notify({
+          title: res.created ? "Saved to applications" : "Already in your applications",
+          description: res.created
+            ? `${job.title} at ${job.company} now has a preparation workspace.`
+            : "This role is already saved and ready to continue.",
+          intent: "success",
+        });
+      }
+      return true;
     } catch (error) {
       notify({ title: "Could not save the job", description: error.message, intent: "danger" });
+      return false;
     }
+  };
+
+  const startApplication = async (job) => {
+    registerSelectedJob("agent", job);
+    const saved = await handleSaveJob(job, { quiet: true });
+    if (!saved) return;
+    promptCoverLetterType(job);
   };
 
   const resetSession = () => {
     const sid = newSessionId();
     api.resetMemory(sessionId, token).catch(() => {});
+    registerSelectedJob("agent", null);
     setSessionId(sid);
     setResumeText("");
+    setExpandedJob(null);
     setMessages([
       {
         id: uuid(),
@@ -435,173 +664,227 @@ export default function AgentView({ auth }) {
         <div className="agent-brand">
           <div>
             <p className="agent-eyebrow">
-              <Sparkles size={13} /> AI Agent
+              <Compass size={13} /> Step 3 · Discover
             </p>
-            <h1>Agent Chat</h1>
+            <h1>Find your next role</h1>
+            <p className="agent-page-subtitle">
+              Search live postings, compare fit, and turn the right role into an application.
+            </p>
           </div>
         </div>
-        <button className="button secondary" type="button" onClick={resetSession} disabled={isWorking}>
-          <RefreshCcw size={15} />
-          New chat
-        </button>
+        <div className="agent-header-actions">
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => onNavigate?.("tracker")}
+          >
+            <ListChecks size={15} />
+            Applications
+          </button>
+          <button className="button secondary" type="button" onClick={resetSession} disabled={isWorking}>
+            <RefreshCcw size={15} />
+            New search
+          </button>
+        </div>
       </header>
 
-      <div className="agent-thread" aria-label="Conversation">
+      <div className="agent-thread" aria-label="Job discovery workspace" aria-live="polite">
         {isEmpty ? (
-          <div className="agent-hero">
-            <span className="agent-hero-mark">
-              <img src={jobAgentLogo} alt="" aria-hidden="true" />
-            </span>
-            <h2 className="agent-hero-title">How can I help with your job search?</h2>
-            <p className="agent-hero-sub">
-              Pick your criteria below, or just type in the box — I can search live job
-              listings, analyze your resume, and write tailored cover letters.
-            </p>
-            <div className="agent-hero-cards">
-              {/* 1 — Job search criteria */}
-              <div className="agent-hero-card form">
-                <div className="agent-hero-card-head">
+          <div className="agent-hero agent-discovery-start">
+            <div className="agent-hero-intro">
+              <span className="agent-discovery-badge">
+                <Sparkles size={14} /> Guided job discovery
+              </span>
+              <h2 className="agent-hero-title">Find work worth applying to.</h2>
+              <p className="agent-hero-sub">
+                Start with the role you want. We’ll help you review the fit, save the job,
+                prepare your documents, and keep the application moving.
+              </p>
+            </div>
+
+            <div className="agent-start-grid">
+              <section className="agent-search-card" aria-labelledby="agent-search-title">
+                <div className="agent-start-card-heading">
                   <span className="agent-hero-card-icon">
-                    <Search size={17} />
+                    <Search size={18} />
                   </span>
-                  <strong>Find jobs</strong>
+                  <div>
+                    <span>Start here</span>
+                    <h3 id="agent-search-title">Search live job postings</h3>
+                  </div>
                 </div>
-                <label className="agent-hero-field">
-                  Job role
-                  <select
-                    value={jobCriteria.role}
-                    onChange={(e) => setJobCriteria((c) => ({ ...c, role: e.target.value }))}
-                  >
-                    <option value="">Select a role…</option>
-                    {ROLE_OPTIONS.map((role) => (
-                      <option key={role} value={role}>{role}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="agent-hero-field">
-                  Location
-                  <select
-                    value={jobCriteria.location}
-                    onChange={(e) => setJobCriteria((c) => ({ ...c, location: e.target.value }))}
-                  >
-                    <option value="">Select a location…</option>
-                    {LOCATION_OPTIONS.map((location) => (
-                      <option key={location} value={location}>{location}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="agent-hero-field">
-                  Experience
-                  <select
-                    value={jobCriteria.experience}
-                    onChange={(e) => setJobCriteria((c) => ({ ...c, experience: e.target.value }))}
-                  >
-                    <option value="">Select experience…</option>
-                    {EXPERIENCE_OPTIONS.map((experience) => (
-                      <option key={experience} value={experience}>{experience}</option>
-                    ))}
-                  </select>
-                </label>
+
+                <div className="agent-search-fields">
+                  <label className="agent-hero-field">
+                    Job role
+                    <input
+                      type="text"
+                      list="agent-role-options"
+                      placeholder="e.g. Data Analyst"
+                      value={jobCriteria.role}
+                      onChange={(event) =>
+                        setJobCriteria((current) => ({ ...current, role: event.target.value }))
+                      }
+                    />
+                    <datalist id="agent-role-options">
+                      {ROLE_OPTIONS.map((role) => (
+                        <option key={role} value={role} />
+                      ))}
+                    </datalist>
+                  </label>
+                  <label className="agent-hero-field">
+                    Location
+                    <input
+                      type="text"
+                      list="agent-location-options"
+                      placeholder="City or Remote"
+                      value={jobCriteria.location}
+                      onChange={(event) =>
+                        setJobCriteria((current) => ({
+                          ...current,
+                          location: event.target.value,
+                        }))
+                      }
+                    />
+                    <datalist id="agent-location-options">
+                      {LOCATION_OPTIONS.map((location) => (
+                        <option key={location} value={location} />
+                      ))}
+                    </datalist>
+                  </label>
+                  <label className="agent-hero-field">
+                    Experience
+                    <select
+                      value={jobCriteria.experience}
+                      onChange={(event) =>
+                        setJobCriteria((current) => ({
+                          ...current,
+                          experience: event.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">Any level</option>
+                      {EXPERIENCE_OPTIONS.map((experience) => (
+                        <option key={experience} value={experience}>
+                          {experience}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="agent-popular-searches" aria-label="Popular role suggestions">
+                  <span>Try:</span>
+                  {["Data Analyst", "Project Manager", "Registered Nurse"].map((role) => (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() =>
+                        setJobCriteria((current) => ({ ...current, role }))
+                      }
+                    >
+                      {role}
+                    </button>
+                  ))}
+                </div>
+
                 <button
-                  className="button full agent-hero-send"
+                  className="button full agent-search-submit"
                   type="button"
                   disabled={
                     isWorking ||
-                    !jobCriteria.role ||
-                    !jobCriteria.location ||
-                    !jobCriteria.experience
+                    !jobCriteria.role.trim()
                   }
                   onClick={submitJobSearch}
                 >
-                  <Send size={14} /> Search jobs
+                  <Search size={16} />
+                  Search jobs
+                  <ChevronRight size={16} />
                 </button>
-              </div>
+              </section>
 
-              {/* 2 — Resume analysis (locked until a resume is uploaded) */}
-              <div className={`agent-hero-card form${resumeText ? "" : " locked"}`}>
-                <div className="agent-hero-card-head">
+              <aside className="agent-journey-card" aria-labelledby="agent-journey-title">
+                <div className="agent-start-card-heading">
                   <span className="agent-hero-card-icon">
-                    <FileText size={17} />
+                    <Target size={18} />
                   </span>
-                  <strong>Analyze my resume</strong>
+                  <div>
+                    <span>Your path</span>
+                    <h3 id="agent-journey-title">From search to interview</h3>
+                  </div>
                 </div>
-                {!resumeText && (
+                <ol className="agent-mini-journey">
+                  <li className="active">
+                    <span>1</span>
+                    <div>
+                      <strong>Discover the right role</strong>
+                      <small>Search, compare fit, and review the source.</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>2</span>
+                    <div>
+                      <strong>Prepare your application</strong>
+                      <small>Tailor your resume and cover letter.</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span>3</span>
+                    <div>
+                      <strong>Track every next step</strong>
+                      <small>Follow-ups, interviews, and decisions.</small>
+                    </div>
+                  </li>
+                </ol>
+
+                <div className={`agent-resume-readiness${resumeText ? " ready" : ""}`}>
+                  <span className="agent-resume-status-icon">
+                    {resumeText ? <CircleCheck size={18} /> : <FileCheck2 size={18} />}
+                  </span>
+                  <div>
+                    <strong>{resumeText ? "Resume ready for matching" : "Add a resume for better matches"}</strong>
+                    <small>
+                      {resumeText
+                        ? "Your uploaded resume will be used when you analyze a role."
+                        : "Optional now—you can upload it before preparing an application."}
+                    </small>
+                  </div>
+                </div>
+
+                {resumeText ? (
+                  <>
+                    <div className="agent-type-list compact">
+                      {ANALYSIS_TYPES.slice(0, 2).map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          className={`agent-type-chip${analysisType === mode.id ? " active" : ""}`}
+                          onClick={() => setAnalysisType(mode.id)}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      className="button secondary full"
+                      type="button"
+                      disabled={!analysisType || isWorking}
+                      onClick={() => runAnalysis(analysisType)}
+                    >
+                      Analyze resume
+                    </button>
+                  </>
+                ) : (
                   <button
-                    className="button secondary tiny agent-hero-unlock"
+                    className="button secondary full"
                     type="button"
                     disabled={isWorking}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    <Paperclip size={13} /> Upload a resume to unlock
+                    <Paperclip size={15} /> Upload resume
                   </button>
                 )}
-                <div className="agent-type-list">
-                  {ANALYSIS_TYPES.map((mode) => (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      className={`agent-type-chip${analysisType === mode.id ? " active" : ""}`}
-                      disabled={!resumeText}
-                      title={mode.desc}
-                      onClick={() => setAnalysisType(mode.id)}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="agent-hero-note">
-                  {analysisType
-                    ? ANALYSIS_TYPES.find((mode) => mode.id === analysisType)?.desc
-                    : "Choose how I should read it: like screening software, a keyword scanner, a format checker, or a human recruiter."}
-                </p>
-                <button
-                  className="button full agent-hero-send"
-                  type="button"
-                  disabled={isWorking || !resumeText || !analysisType}
-                  onClick={() => runAnalysis(analysisType)}
-                >
-                  <Send size={14} /> Analyze my resume
-                </button>
-              </div>
-
-              {/* 3 — Cover letter (locked until resume + jobs exist) */}
-              <div
-                className={`agent-hero-card form${resumeText && lastJobs.length ? "" : " locked"}`}
-              >
-                <div className="agent-hero-card-head">
-                  <span className="agent-hero-card-icon">
-                    <Mail size={17} />
-                  </span>
-                  <strong>Draft a cover letter</strong>
-                </div>
-                <div className="agent-type-list">
-                  {LETTER_TYPES.map((style) => (
-                    <button
-                      key={style.id}
-                      type="button"
-                      className={`agent-type-chip${letterType === style.id ? " active" : ""}`}
-                      disabled={!resumeText || !lastJobs.length}
-                      title={style.description}
-                      onClick={() => setLetterType(style.id)}
-                    >
-                      {style.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="agent-hero-note">
-                  {letterType
-                    ? LETTER_TYPES.find((style) => style.id === letterType)?.description
-                    : "Upload a resume and search jobs first, then pick the letter type: application, prospecting, or networking."}
-                </p>
-                <button
-                  className="button full agent-hero-send"
-                  type="button"
-                  disabled={isWorking || !resumeText || !lastJobs.length || !letterType}
-                  onClick={() => handleCoverLetter(lastJobs[0], letterType)}
-                >
-                  <Send size={14} /> Write the letter
-                </button>
-              </div>
+              </aside>
             </div>
           </div>
         ) : (
@@ -612,14 +895,23 @@ export default function AgentView({ auth }) {
                 message={m}
                 auth={auth}
                 onLogin={startLogin}
-                onSelectJob={promptCoverLetterType}
+                onStartApplication={startApplication}
                 onGenerateCoverLetter={handleCoverLetter}
                 letterType={letterType}
                 onLetterTypeChange={setLetterType}
                 onSaveJob={handleSaveJob}
+                onNavigate={onNavigate}
                 onCopyLetter={copyLetter}
                 onDownloadLetter={downloadLetterPdf}
                 onRunAnalysis={runAnalysis}
+                onShowAnalysis={showAnalysisChoice}
+                onQuickSearch={handleSend}
+                onFitReport={handleFitReport}
+                onTailorPrompt={promptTailorStyle}
+                onTailorResume={handleTailorResume}
+                onCopyTailored={copyTailored}
+                onDownloadTailored={downloadTailored}
+                onOpenJobDetails={setExpandedJob}
                 busy={busy}
               />
             ))}
@@ -651,6 +943,9 @@ export default function AgentView({ auth }) {
           handleSend();
         }}
       >
+        <label className="sr-only" htmlFor="agent-message-input">
+          Ask the career assistant
+        </label>
         <button
           type="button"
           className="icon-button ghost"
@@ -662,6 +957,7 @@ export default function AgentView({ auth }) {
           <Paperclip size={18} />
         </button>
         <textarea
+          id="agent-message-input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -670,7 +966,7 @@ export default function AgentView({ auth }) {
               handleSend();
             }
           }}
-          placeholder="Message the agent — e.g. 'Find data analyst jobs in Pune'"
+          placeholder="Ask about a role, refine your search, or request career guidance"
           rows={1}
         />
         <button
@@ -698,6 +994,17 @@ export default function AgentView({ auth }) {
           onCancel={() => setPendingPdf(null)}
           onKeep={() => resolvePdfMemoryChoice(false)}
           onClear={() => resolvePdfMemoryChoice(true)}
+        />
+      )}
+      {expandedJob && (
+        <JobDescriptionDialog
+          job={expandedJob}
+          busy={busy}
+          onDismiss={() => setExpandedJob(null)}
+          onSave={handleSaveJob}
+          onFitReport={handleFitReport}
+          onTailorPrompt={promptTailorStyle}
+          onPrepare={startApplication}
         />
       )}
     </div>
@@ -747,18 +1054,209 @@ function ToolStep({ step, status }) {
   );
 }
 
+function JobDescriptionDialog({
+  job,
+  busy,
+  onDismiss,
+  onSave,
+  onFitReport,
+  onTailorPrompt,
+  onPrepare,
+}) {
+  const dialogRef = useRef(null);
+  const closeButtonRef = useRef(null);
+  const returnFocusRef = useRef(null);
+  const safeId = String(job.id || "selected").replace(/[^a-zA-Z0-9_-]/g, "-");
+  const titleId = `job-detail-title-${safeId}`;
+  const descriptionId = `job-detail-description-${safeId}`;
+  const details = String(job.description || job.summary || "").trim();
+  const matchTone =
+    job.match == null ? "unknown" : job.match >= 75 ? "strong" : job.match >= 50 ? "partial" : "gap";
+  const matchLabel =
+    matchTone === "strong"
+      ? "Strong fit"
+      : matchTone === "partial"
+        ? "Potential fit"
+        : matchTone === "gap"
+          ? "Stretch role"
+          : "Fit pending";
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return undefined;
+    returnFocusRef.current = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    if (!dialog.open) dialog.showModal();
+    closeButtonRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      returnFocusRef.current?.focus?.();
+    };
+  }, []);
+
+  const close = () => dialogRef.current?.close();
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="agent-job-detail-dialog"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onClose={onDismiss}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) close();
+      }}
+    >
+      <article className="agent-job-detail-shell">
+        <header className="agent-job-detail-header">
+          <span className="agent-company-avatar" aria-hidden="true">
+            {(job.company || "C").charAt(0).toUpperCase()}
+          </span>
+          <div>
+            <span>{job.company || "Company not listed"}</span>
+            <h2 id={titleId}>{job.title}</h2>
+          </div>
+          <button
+            ref={closeButtonRef}
+            className="icon-button ghost"
+            type="button"
+            onClick={close}
+            aria-label="Close job description"
+          >
+            <X size={18} />
+          </button>
+        </header>
+
+        <div className="agent-job-detail-body">
+          <div className="agent-job-detail-summary">
+            <div className="agent-job-detail-meta">
+              <span>
+                <MapPin size={15} /> {job.location || "Location not specified"}
+              </span>
+              {job.salary && (
+                <span>
+                  <BriefcaseBusiness size={15} /> {job.salary}
+                </span>
+              )}
+              {job.source && <span className="agent-job-source">{job.source}</span>}
+            </div>
+            <span className={`agent-job-detail-match tone-${matchTone}`}>
+              <strong>{job.match != null ? `${job.match}% match` : "Match pending"}</strong>
+              <small>{matchLabel}</small>
+            </span>
+          </div>
+
+          <section className="agent-job-detail-section" aria-labelledby={descriptionId}>
+            <div className="agent-job-detail-section-heading">
+              <div>
+                <span>Role overview</span>
+                <h3 id={descriptionId}>Job description</h3>
+              </div>
+              {job.link && (
+                <a href={job.link} target="_blank" rel="noopener noreferrer">
+                  Open original <ArrowUpRight size={14} />
+                </a>
+              )}
+            </div>
+            <div className="agent-job-detail-copy">
+              {details || "This source did not include a written job description."}
+            </div>
+            <p className="agent-job-detail-note">
+              Showing every detail supplied with this search result. Check the original posting
+              for late changes from the employer.
+            </p>
+          </section>
+
+          {job.requirements?.length > 0 && (
+            <section className="agent-job-detail-section">
+              <span className="agent-job-detail-kicker">What the posting emphasizes</span>
+              <h3>Requirements and highlights</h3>
+              <ul className="agent-job-detail-requirements">
+                {job.requirements.map((requirement) => (
+                  <li key={requirement}>
+                    <CheckCircle2 size={15} /> <span>{requirement}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <section className="agent-job-detail-section agent-job-detail-prep">
+            <span className="agent-job-detail-kicker">Before you apply</span>
+            <h3>Turn this posting into a stronger application</h3>
+            <div>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => onFitReport(job)}
+                disabled={busy !== null}
+              >
+                <FileCheck2 size={15} /> Check my fit
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => onTailorPrompt(job)}
+                disabled={busy !== null}
+              >
+                <Wrench size={15} /> Tailor resume
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <footer className="agent-job-detail-footer">
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => onSave(job)}
+            disabled={busy !== null}
+          >
+            <BookmarkPlus size={15} /> Save job
+          </button>
+          <button
+            className="button"
+            type="button"
+            onClick={() => {
+              close();
+              onPrepare(job);
+            }}
+            disabled={busy !== null}
+          >
+            <Sparkles size={15} /> Prepare application <ChevronRight size={15} />
+          </button>
+        </footer>
+      </article>
+    </dialog>
+  );
+}
+
 function MessageBubble({
   message,
   auth,
   onLogin,
-  onSelectJob,
+  onStartApplication,
   onGenerateCoverLetter,
   letterType,
   onLetterTypeChange,
   onSaveJob,
+  onNavigate,
   onCopyLetter,
   onDownloadLetter,
   onRunAnalysis,
+  onShowAnalysis,
+  onQuickSearch,
+  onFitReport,
+  onTailorPrompt,
+  onTailorResume,
+  onCopyTailored,
+  onDownloadTailored,
+  onOpenJobDetails,
   busy,
 }) {
   const isUser = message.sender === "user";
@@ -771,6 +1269,163 @@ function MessageBubble({
         )}
 
         {message.text && <p className="agent-text">{message.text}</p>}
+
+        {message.kind === "next-choice" && (
+          <div className="agent-next-choice">
+            <button
+              type="button"
+              className="button tiny"
+              disabled={busy !== null}
+              title="Search live job listings using the details from your resume"
+              onClick={() =>
+                onQuickSearch(
+                  message.nextRole
+                    ? `Find ${message.nextRole} jobs${message.nextCity ? ` in ${message.nextCity}` : ""}.`
+                    : "Find me jobs.",
+                )
+              }
+            >
+              <Search size={14} />
+              {message.nextRole
+                ? `Search ${message.nextRole} jobs${message.nextCity ? ` in ${message.nextCity}` : ""}`
+                : "Search jobs"}
+            </button>
+            <button
+              type="button"
+              className="button secondary tiny"
+              disabled={busy !== null}
+              title="Check skills, gaps, and formatting before applying"
+              onClick={onShowAnalysis}
+            >
+              <FileText size={14} /> Analyze my resume first
+            </button>
+          </div>
+        )}
+
+        {message.kind === "tailor-choice" && message.job && (
+          <div className="agent-type-list in-chat" role="radiogroup" aria-label="Tailoring audience">
+            {TAILOR_STYLES.map((style) => (
+              <button
+                key={style.id}
+                type="button"
+                role="radio"
+                aria-checked={false}
+                className="agent-type-chip"
+                disabled={busy !== null}
+                title={style.desc}
+                onClick={() => onTailorResume(message.job, style.id)}
+              >
+                {style.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {message.fit && (
+          <div className="agent-fit">
+            {message.fit.match && (
+              <div className="agent-fit-head">
+                {message.fit.match.score != null && (
+                  <span className="agent-job-match">{message.fit.match.score}%</span>
+                )}
+                <span className="agent-fit-confidence">
+                  confidence: {message.fit.match.confidence || "low"}
+                </span>
+              </div>
+            )}
+            {(message.fit.match?.rows || []).length > 0 && (
+              <div className="agent-fit-table-wrap">
+                <table className="agent-fit-table">
+                  <thead>
+                    <tr>
+                      <th>Requirement</th>
+                      <th>Your evidence</th>
+                      <th>Fit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {message.fit.match.rows.map((row) => (
+                      <tr key={row.requirement}>
+                        <td>{row.requirement}</td>
+                        <td>{row.evidence || "—"}</td>
+                        <td>
+                          <span className={`fit-chip fit-${row.strength}`}>{row.strength}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {(message.fit.suggestions || []).length > 0 && (
+              <div className="agent-fit-suggestions">
+                <h5>
+                  <Sparkles size={14} /> To improve your odds
+                </h5>
+                <ul className="agent-suggestion-list">
+                  {message.fit.suggestions.map((tip) => (
+                    <li key={tip}>{tip}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <div className="agent-next-choice">
+              <button
+                type="button"
+                className="button tiny"
+                disabled={busy !== null}
+                title="Tailor your resume for this job to close the gaps above"
+                onClick={() => onTailorPrompt(message.fit.job)}
+              >
+                <Wrench size={14} /> Tailor my resume for this job
+              </button>
+            </div>
+          </div>
+        )}
+
+        {message.tailored && (
+          <div className="agent-letter">
+            <div className="agent-letter-head">
+              <div className="agent-letter-title">
+                <FileCheck2 size={15} />
+                <div>
+                  <strong>Tailored Resume — {message.tailored.styleLabel}</strong>
+                  <span className="agent-letter-sub">
+                    {message.tailored.job?.title} · {message.tailored.job?.company}
+                  </span>
+                </div>
+              </div>
+              <div className="agent-letter-tools">
+                <button
+                  className="icon-button ghost tiny"
+                  type="button"
+                  onClick={() => onCopyTailored(message.tailored.content)}
+                  title="Copy to clipboard"
+                  aria-label="Copy tailored resume"
+                >
+                  <Copy size={15} />
+                </button>
+                <button
+                  className="icon-button ghost tiny"
+                  type="button"
+                  onClick={() => onDownloadTailored(message.tailored.content, message.tailored.job)}
+                  title="Download as text"
+                  aria-label="Download tailored resume"
+                >
+                  <Download size={15} />
+                </button>
+              </div>
+            </div>
+            <div className="agent-letter-body agent-tailored-body">
+              <pre>{message.tailored.content}</pre>
+            </div>
+            <div className="agent-letter-foot">
+              {message.tailored.usedFallback
+                ? "Offline mode: emphasis notes prepended, original text unchanged"
+                : "Only reworded and reordered from your real resume — nothing invented"}
+            </div>
+          </div>
+        )}
 
         {message.kind === "analysis-choice" && (
           <div className="agent-type-list in-chat">
@@ -810,7 +1465,23 @@ function MessageBubble({
                 </button>
               ))}
             </div>
-            <small>Choose one type to generate the letter immediately.</small>
+            <small>Choose a letter type now, or prepare your tailored resume first.</small>
+            <div className="agent-cover-path-actions">
+              <button
+                className="button ghost tiny"
+                type="button"
+                onClick={() => onNavigate?.("resumes")}
+              >
+                <FileText size={14} /> Tailor resume first
+              </button>
+              <button
+                className="button ghost tiny"
+                type="button"
+                onClick={() => onNavigate?.("tracker")}
+              >
+                <ListChecks size={14} /> Open application workspace
+              </button>
+            </div>
           </div>
         )}
 
@@ -821,65 +1492,150 @@ function MessageBubble({
         )}
 
         {Array.isArray(message.jobs) && message.jobs.length > 0 && (
-          <div className="agent-jobs-grid">
-            {message.jobs.map((job) => (
-              <article className="agent-job-card" key={job.id}>
-                <div className="agent-job-head">
-                  <h4 title={job.title}>{job.title}</h4>
-                  {job.match != null && (
-                    <span
-                      className="agent-job-match"
-                      title={`${job.match}% match`}
-                      aria-label={`${job.match}% match`}
-                    >
-                      {job.match}%
-                    </span>
-                  )}
-                </div>
-                <div className="agent-job-meta">
-                  <span>
-                    <Building2 size={13} /> {job.company}
-                  </span>
-                  <span>
-                    <MapPin size={13} /> {job.location}
-                  </span>
-                </div>
-                {job.summary && <p className="agent-job-summary">{job.summary}</p>}
-                {job.requirements?.length > 0 && (
-                  <div className="agent-skill-row">
-                    {job.requirements.slice(0, 4).map((s) => (
-                      <span key={s}>{s}</span>
-                    ))}
-                  </div>
-                )}
-                <div className="agent-job-actions">
-                  {job.link && (
-                    <a className="agent-job-link" href={job.link} target="_blank" rel="noopener noreferrer">
-                      View posting <ArrowUpRight size={13} />
-                    </a>
-                  )}
-                  <button
-                    className="button secondary tiny"
-                    type="button"
-                    onClick={() => onSaveJob(job)}
-                    disabled={busy !== null}
-                    title="Save to the application tracker"
-                  >
-                    <BookmarkPlus size={14} />
-                    Save
-                  </button>
-                  <button
-                    className="button secondary tiny"
-                    type="button"
-                    onClick={() => onSelectJob(job)}
-                    disabled={busy !== null}
-                  >
-                    <CheckCircle2 size={14} />
-                    Select
-                  </button>
-                </div>
-              </article>
-            ))}
+          <div className="agent-results">
+            <div className="agent-results-heading">
+              <div>
+                <span className="agent-results-kicker">Live results</span>
+                <h3>{message.jobs.length} roles to review</h3>
+              </div>
+              <span className="agent-results-note">
+                Review the source before applying
+              </span>
+            </div>
+            <div className="agent-jobs-grid">
+              {message.jobs.map((job) => {
+                const matchTone =
+                  job.match == null ? "unknown" : job.match >= 75 ? "strong" : job.match >= 50 ? "partial" : "gap";
+                const matchLabel =
+                  matchTone === "strong"
+                    ? "Strong fit"
+                    : matchTone === "partial"
+                      ? "Potential fit"
+                      : matchTone === "gap"
+                        ? "Stretch role"
+                        : "Fit pending";
+                const summary = String(job.summary || "").trim();
+                const summaryPreview =
+                  summary.length > 320 ? `${summary.slice(0, 317).trimEnd()}…` : summary;
+                return (
+                  <article className="agent-job-card" key={job.id}>
+                    <div className="agent-job-card-topline">
+                      <span className="agent-company-avatar" aria-hidden="true">
+                        {(job.company || "C").charAt(0).toUpperCase()}
+                      </span>
+                      <div className="agent-job-title-block">
+                        <h4 title={job.title}>{job.title}</h4>
+                        <span>{job.company}</span>
+                      </div>
+                      <span
+                        className={`agent-job-match tone-${matchTone}`}
+                        title={
+                          job.match == null
+                            ? "Upload a resume to calculate fit"
+                            : `${job.match}% fit based on role, skills, and location`
+                        }
+                      >
+                        {job.match != null ? `${job.match}%` : "—"}
+                        <small>{matchLabel}</small>
+                      </span>
+                    </div>
+                    <div className="agent-job-meta">
+                      <span>
+                        <MapPin size={14} /> {job.location}
+                      </span>
+                      {job.salary && (
+                        <span>
+                          <BriefcaseBusiness size={14} /> {job.salary}
+                        </span>
+                      )}
+                      {job.source && (
+                        <span className="agent-job-source" title={`Posting sourced from ${job.source}`}>
+                          {job.source}
+                        </span>
+                      )}
+                    </div>
+                    {summaryPreview && <p className="agent-job-summary">{summaryPreview}</p>}
+                    {(job.description || summary) && (
+                      <button
+                        className="agent-job-details-trigger"
+                        type="button"
+                        onClick={() => onOpenJobDetails(job)}
+                        aria-haspopup="dialog"
+                      >
+                        <FileText size={14} /> View full description <ChevronRight size={14} />
+                      </button>
+                    )}
+                    {job.requirements?.length > 0 && (
+                      <div className="agent-job-skills">
+                        <span>Posting highlights</span>
+                        <div className="agent-skill-row">
+                          {job.requirements.slice(0, 4).map((skill) => (
+                            <span key={skill}>{skill}</span>
+                          ))}
+                          {job.requirements.length > 4 && (
+                            <span>+{job.requirements.length - 4}</span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <div className="agent-job-actions">
+                      <div className="agent-job-actions-secondary">
+                        {job.link && (
+                          <a
+                            className="agent-job-link"
+                            href={job.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Open original <ArrowUpRight size={14} />
+                          </a>
+                        )}
+                        <button
+                          className="button ghost tiny"
+                          type="button"
+                          onClick={() => onSaveJob(job)}
+                          disabled={busy !== null}
+                          title="Save for later"
+                        >
+                          <BookmarkPlus size={14} />
+                          Save
+                        </button>
+                        <button
+                          className="button ghost tiny"
+                          type="button"
+                          onClick={() => onFitReport(job)}
+                          disabled={busy !== null}
+                          title="Requirement-by-requirement fit check of your resume against this posting"
+                        >
+                          <FileCheck2 size={14} />
+                          Fit
+                        </button>
+                        <button
+                          className="button ghost tiny"
+                          type="button"
+                          onClick={() => onTailorPrompt(job)}
+                          disabled={busy !== null}
+                          title="Tailor your resume for this job — you pick who it should appeal to"
+                        >
+                          <Wrench size={14} />
+                          Tailor
+                        </button>
+                      </div>
+                      <button
+                        className="button agent-prepare-button"
+                        type="button"
+                        onClick={() => onStartApplication(job)}
+                        disabled={busy !== null}
+                      >
+                        <Sparkles size={15} />
+                        Prepare application
+                        <ChevronRight size={15} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -921,6 +1677,19 @@ function MessageBubble({
                 </ul>
               </div>
             )}
+            <div className="agent-result-next">
+              <div>
+                <strong>Ready to improve this version?</strong>
+                <span>Review and approve a role-specific resume in the Resume workspace.</span>
+              </div>
+              <button
+                className="button secondary"
+                type="button"
+                onClick={() => onNavigate?.("resumes")}
+              >
+                Open resume workspace <ChevronRight size={15} />
+              </button>
+            </div>
           </div>
         )}
 
@@ -931,14 +1700,26 @@ function MessageBubble({
                 <Mail size={15} />
                 <div>
                   <strong>Cover Letter</strong>
-                  {message.letterJob && (
+                  {(message.letterJob || message.letterMeta?.jobTitle) && (
                     <span className="agent-letter-sub">
-                      {message.letterJob.title} · {message.letterJob.company}
+                      {message.letterJob?.title || message.letterMeta.jobTitle} ·{" "}
+                      {message.letterJob?.company || message.letterMeta.companyName}
                     </span>
                   )}
                 </div>
               </div>
               <div className="agent-letter-tools">
+                {message.letterMeta?.jobLink && (
+                  <a
+                    className="agent-job-link"
+                    href={message.letterMeta.jobLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open the job-board posting this letter targets"
+                  >
+                    View posting <ArrowUpRight size={13} />
+                  </a>
+                )}
                 <button
                   className="icon-button ghost tiny"
                   type="button"
@@ -967,8 +1748,33 @@ function MessageBubble({
                   <p key={i}>{para.trim()}</p>
                 ))}
             </div>
+            {(message.letterMeta?.tips || []).length > 0 && (
+              <div className="agent-letter-tips">
+                <h5>
+                  <Sparkles size={14} /> How to optimize this letter
+                </h5>
+                <ul className="agent-suggestion-list">
+                  {message.letterMeta.tips.map((tip) => (
+                    <li key={tip}>{tip}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="agent-letter-foot">
               {message.letter.trim().split(/\s+/).length} words · Ready to send
+            </div>
+            <div className="agent-result-next">
+              <div>
+                <strong>Your application workspace is ready.</strong>
+                <span>Track the role, confirm when you apply, and schedule the follow-up.</span>
+              </div>
+              <button
+                className="button"
+                type="button"
+                onClick={() => onNavigate?.("tracker")}
+              >
+                Continue to applications <ChevronRight size={15} />
+              </button>
             </div>
           </div>
         )}

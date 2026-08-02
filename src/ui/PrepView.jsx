@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  ArrowLeft,
   BellPlus,
   BellRing,
   BookmarkPlus,
@@ -32,7 +33,7 @@ function formatWhen(value) {
   }
 }
 
-export default function PrepView({ auth }) {
+export default function PrepView({ auth, onNavigate }) {
   const getToken = useAccessToken(auth);
   const { notify } = useToast();
   const [searches, setSearches] = useState([]);
@@ -250,9 +251,19 @@ export default function PrepView({ auth }) {
     <div className="pv-shell">
       <header className="pv-header">
         <div>
-          <p className="eyebrow">Scheduled searches, daily digest, reminders, achievement library</p>
-          <h1>Searches &amp; Prep</h1>
+          <p className="eyebrow">Step 6 of 6 · Prep &amp; follow-up</p>
+          <h1>Prep &amp; follow-up</h1>
+          <p className="pv-muted">
+            Stay ready for interviews, review new matches, and keep every follow-up on schedule.
+          </p>
         </div>
+        {onNavigate && (
+          <div className="pv-header-actions">
+            <button className="button secondary" type="button" onClick={() => onNavigate("tracker")}>
+              <ArrowLeft size={15} /> Applications
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="pv-columns">

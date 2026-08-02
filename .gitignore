@@ -7,7 +7,7 @@ __pycache__/
 .DS_Store
 node_modules/
 
-# Local persistence (SQLite) - personal data stays out of git
+# Legacy local persistence and migration backups - personal data stays out of git
 data/
 *.sqlite3
 jobagent.db

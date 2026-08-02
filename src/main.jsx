@@ -4,6 +4,7 @@ import { Auth0Provider, useAuth0 } from "@auth0/auth0-react";
 import Shell from "./ui/Shell.jsx";
 import { ToastProvider } from "./ui/ToastProvider.jsx";
 import "./styles.css";
+import "./journey.css";
 
 const auth0Config = {
   domain: import.meta.env.VITE_AUTH0_DOMAIN,

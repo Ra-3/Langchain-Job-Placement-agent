@@ -12,8 +12,10 @@ import re
 from typing import Any
 
 # Requirement vocabulary scanned inside job descriptions. Broader than the
-# resume KNOWN_SKILLS list on purpose: gaps are informative.
-TECH_TERMS = [
+# resume KNOWN_SKILLS list on purpose: gaps are informative. Spans every
+# industry the agent serves, not just tech.
+REQUIREMENT_TERMS = [
+    # Software & data
     "python", "java", "javascript", "typescript", "go", "rust", "c++", "c#", "sql",
     "fastapi", "django", "flask", "spring", "node", "react", "angular", "vue", "next.js",
     "html", "css", "rest api", "graphql", "grpc", "microservices",
@@ -24,11 +26,36 @@ TECH_TERMS = [
     "machine learning", "deep learning", "nlp", "pytorch", "tensorflow", "scikit-learn",
     "langchain", "llm", "rag", "generative ai",
     "testing", "pytest", "selenium", "tdd", "agile", "scrum",
+    # Business, operations & support
+    "project management", "operations", "supply chain", "logistics", "procurement",
+    "vendor management", "inventory", "ms office", "crm", "salesforce", "sap",
+    "customer service", "customer support", "data entry",
+    # Marketing & sales
+    "digital marketing", "seo", "sem", "social media", "content writing", "copywriting",
+    "google analytics", "google ads", "email marketing", "branding", "market research",
+    "sales", "lead generation", "negotiation", "b2b", "b2c",
+    # Finance, HR & legal
+    "accounting", "bookkeeping", "tally", "taxation", "gst", "payroll",
+    "financial analysis", "financial modeling", "auditing", "budgeting", "compliance",
+    "recruitment", "talent acquisition", "onboarding", "hr operations",
+    "contract drafting", "legal research", "litigation",
+    # Design & creative
+    "photoshop", "illustrator", "indesign", "figma", "canva", "ui design",
+    "ux research", "wireframing", "video editing", "graphic design", "autocad",
+    # Healthcare & education
+    "patient care", "nursing", "clinical", "pharmacy", "phlebotomy", "first aid",
+    "medical records", "medical coding", "curriculum", "lesson planning",
+    "classroom management", "special education",
+    # Universal professional skills
+    "communication", "leadership", "teamwork", "problem solving", "time management",
+    "presentation", "stakeholder management", "reporting", "documentation",
 ]
 
 _ACTION_VERBS = re.compile(
     r"\b(built|designed|developed|implemented|led|created|deployed|migrated|optimized|"
-    r"reduced|improved|automated|delivered|architected|maintained|scaled|launched)\b",
+    r"reduced|improved|automated|delivered|architected|maintained|scaled|launched|"
+    r"managed|coordinated|trained|taught|treated|counseled|negotiated|sold|recruited|"
+    r"organized|planned|supervised|resolved|audited|drafted|produced|published)\b",
     re.I,
 )
 
@@ -44,23 +71,23 @@ def _term_pattern(term: str) -> re.Pattern:
 
 
 def extract_requirements(job: dict[str, Any]) -> list[str]:
-    """Requirements from the posting's explicit list plus tech terms detected
-    in the description text, deduplicated and capped."""
+    """Requirements from the posting's explicit list plus vocabulary terms
+    detected in the description text, deduplicated and capped."""
     found: dict[str, str] = {}
 
     for requirement in job.get("requirements") or []:
         text = _normalize(str(requirement))
-        for term in TECH_TERMS:
+        for term in REQUIREMENT_TERMS:
             if _term_pattern(term).search(text):
                 found.setdefault(term, term)
         # Keep short explicit requirements verbatim even if not in the vocabulary.
-        if text and len(text) <= 30 and not any(_term_pattern(t).search(text) for t in TECH_TERMS):
+        if text and len(text) <= 30 and not any(_term_pattern(t).search(text) for t in REQUIREMENT_TERMS):
             found.setdefault(text, str(requirement).strip())
 
     description = " ".join(
         str(job.get(key) or "") for key in ("summary", "description", "job_description", "title")
     )
-    for term in TECH_TERMS:
+    for term in REQUIREMENT_TERMS:
         if _term_pattern(term).search(description):
             found.setdefault(term, term)
 
@@ -88,6 +115,28 @@ def _evidence_for(term: str, resume_lines: list[str]) -> tuple[str, str | None]:
     return "partial", evidence
 
 
+def format_proof_points(match: dict[str, Any]) -> str | None:
+    """Render an evidence match as a grounding block for generation prompts:
+    verified strengths the model should cite (with their real resume lines)
+    and unproven requirements it must not overclaim."""
+    strong_rows = [
+        row for row in match.get("rows") or [] if row["strength"] == "strong" and row.get("evidence")
+    ]
+    gaps = match.get("gaps") or []
+    if not strong_rows and not gaps:
+        return None
+    lines: list[str] = []
+    if strong_rows:
+        lines.append("Verified strengths - cite these, grounded in their real resume evidence:")
+        lines.extend(f"- {row['requirement']}: {row['evidence']}" for row in strong_rows[:6])
+    if gaps:
+        lines.append(
+            "Unproven requirements - never claim these outright; acknowledge adjacent "
+            "experience honestly instead: " + ", ".join(gaps[:6])
+        )
+    return "\n".join(lines)
+
+
 def evidence_match(resume_text: str | None, job: dict[str, Any]) -> dict[str, Any]:
     """Requirement-by-requirement comparison of a job against a resume."""
     requirements = extract_requirements(job)
@@ -105,7 +154,10 @@ def evidence_match(resume_text: str | None, job: dict[str, Any]) -> dict[str, An
 
     total = len(rows)
     if total and resume_lines:
-        score = round(35 + 63 * (strong + 0.5 * partial) / total)
+        # Honest coverage percentage: the share of requirements the resume
+        # actually evidences (partial hits count half). No flattering floor -
+        # zero evidence reads as a low single-digit score, not 35%.
+        score = max(4, min(round(100 * (strong + 0.5 * partial) / total), 98))
     elif resume_lines:
         score = 50  # nothing to compare against; neutral
     else:

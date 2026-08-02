@@ -13,3 +13,6 @@ certifi
 pypdf
 python-docx
 python-multipart
+psycopg[binary]
+pgvector
+psycopg-pool

@@ -39,7 +39,7 @@ import {
   SiVite,
 } from "react-icons/si";
 import { api } from "./api/client";
-import { registerSession } from "./api/sessionRegistry";
+import { registerSelectedJob, registerSession } from "./api/sessionRegistry";
 import {
   endpointCatalog,
   scenarioGroups,
@@ -66,9 +66,9 @@ const starterMessages = [
     id: "assistant-welcome",
     sender: "assistant",
     route: "SYSTEM",
-    action: "job_search_setup",
+    action: "lab_intro",
     text:
-      "You're ready to search. Enter a role below and I’ll return job cards here with Select, Save, and Cover Letter actions.",
+      "Use the test controls to run a structured job search, or send a free-form request here to inspect the agent route and response.",
   },
 ];
 
@@ -174,14 +174,14 @@ function DashboardConversationMessage({
           </button>
         )}
 
-        {(message.action === "job_search_setup" || isWelcomeMessage) && toolsAvailable && (
+        {message.action === "job_search_setup" && toolsAvailable && (
           <div className="chat-job-search-form">
             <div className="chat-job-search-fields">
               <label>
                 Role
                 <input
                   value={jobForm.role}
-                  placeholder="Python Developer"
+                  placeholder="Any role — e.g. Nurse, Accountant, Python Developer"
                   onChange={(event) => onJobFormChange("role", event.target.value)}
                 />
               </label>
@@ -214,7 +214,7 @@ function DashboardConversationMessage({
           </div>
         )}
 
-        {(message.action === "job_search_setup" || isWelcomeMessage) && !toolsAvailable && (
+        {message.action === "job_search_setup" && !toolsAvailable && (
           <button className="button chat-login-button" type="button" onClick={onLogin}>
             <Auth0Logo size={15} /> Log in to search jobs
           </button>
@@ -307,8 +307,21 @@ function DashboardConversationMessage({
           <div className="dashboard-chat-letter">
             <div className="dashboard-chat-letter-heading">
               <span><Mail size={15} /> Cover letter</span>
-              {message.letterJob && (
-                <small>{message.letterJob.title} · {message.letterJob.company}</small>
+              {(message.letterJob || message.letterMeta?.jobTitle) && (
+                <small>
+                  {message.letterJob?.title || message.letterMeta.jobTitle} ·{" "}
+                  {message.letterJob?.company || message.letterMeta.companyName}
+                </small>
+              )}
+              {message.letterMeta?.jobLink && (
+                <a
+                  href={message.letterMeta.jobLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open the job-board posting this letter targets"
+                >
+                  View posting
+                </a>
               )}
             </div>
             <div className="dashboard-chat-letter-body">
@@ -317,6 +330,16 @@ function DashboardConversationMessage({
                 .filter((paragraph) => paragraph.trim())
                 .map((paragraph, index) => <p key={index}>{paragraph.trim()}</p>)}
             </div>
+            {(message.letterMeta?.tips || []).length > 0 && (
+              <div className="dashboard-chat-letter-tips">
+                <strong>How to optimize this letter</strong>
+                <ul>
+                  {message.letterMeta.tips.map((tip) => (
+                    <li key={tip}>{tip}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -714,6 +737,7 @@ export default function App({ auth }) {
           analysis: response.analysis,
           letter: response.letter,
           letterJob: response.letterJob,
+          letterMeta: response.letterMeta,
           letterType: response.letterType,
           questions: response.questions,
         },
@@ -830,6 +854,7 @@ export default function App({ auth }) {
                   analysis: response.analysis,
                   letter: response.letter,
                   letterJob: response.letterJob,
+                  letterMeta: response.letterMeta,
                   letterType: response.letterType,
                   questions: response.questions,
                 }
@@ -1145,6 +1170,7 @@ export default function App({ auth }) {
   };
 
   const handleSelectJob = (job, askForLetterType = false) => {
+    registerSelectedJob("dashboard", job);
     setSelectedJobId(job.id);
     setMemory((current) => ({ ...current, selectedJob: job }));
     setCoverLetter("");
@@ -1283,6 +1309,7 @@ export default function App({ auth }) {
   };
 
   const handleResetSession = async () => {
+    registerSelectedJob("dashboard", null);
     setMemory({
       role: "",
       city: "",
@@ -1371,14 +1398,18 @@ export default function App({ auth }) {
   };
 
   return (
-    <main className="app-shell">
+    <div className="app-shell system-lab-shell">
       <header className="topbar">
         <div className="brand-block">
           <div>
             <p className="eyebrow brand-eyebrow">
-              LangChain career assistant <SiLangchain aria-label="LangChain" />
+              Developer utility <SiLangchain aria-label="LangChain" />
             </p>
-            <h1>Dashboard</h1>
+            <h1>System Lab</h1>
+            <p className="system-lab-intro">
+              Test agent routes, session memory, provider health, and formatted outputs in one
+              focused workspace.
+            </p>
           </div>
         </div>
         <div className="topbar-actions">
@@ -1507,7 +1538,7 @@ export default function App({ auth }) {
             </div>
             <div className="scenario-stack">
               {scenarioGroups.map((group) => (
-                <details className="scenario-group" key={group.id} open={group.id === "job-search"}>
+                <details className="scenario-group" key={group.id}>
                   <summary>
                     <IconForScenario icon={group.icon} />
                     {group.label}
@@ -1538,81 +1569,101 @@ export default function App({ auth }) {
             </div>
           </section>
 
-          <section className="rail-section">
-            <div className="section-heading">
-              <Workflow size={17} />
-              <h2>Workflow</h2>
-            </div>
-            <ol className="workflow-list">
-              {workflowSteps.map((step) => (
-                <li key={step}>
-                  <CheckCircle2 size={15} />
-                  {step}
-                </li>
-              ))}
-            </ol>
-          </section>
-
-          <section className="rail-section" aria-label="Technology stack">
-            <div className="section-heading">
+          <details className="system-lab-reference">
+            <summary>
               <Server size={17} />
-              <h2>Built With</h2>
-            </div>
-            <div className="technology-items rail-tech">
-              {technologyStack.map((technology) => (
-                <TechBadge key={technology.label} {...technology} />
-              ))}
-              <TechBadge label="Groq" monogram="GQ" color="#f55036" />
-              <TechBadge label="Langfuse" logo={langfuseLogo} color="#ff5d5f" />
-            </div>
-          </section>
+              <span>
+                <strong>Technical reference</strong>
+                <small>Workflow, stack, and endpoint catalog</small>
+              </span>
+            </summary>
+            <div className="system-lab-reference-body">
+              <section className="rail-section">
+                <div className="section-heading">
+                  <Workflow size={17} />
+                  <h2>Workflow</h2>
+                </div>
+                <ol className="workflow-list">
+                  {workflowSteps.map((step) => (
+                    <li key={step}>
+                      <CheckCircle2 size={15} />
+                      {step}
+                    </li>
+                  ))}
+                </ol>
+              </section>
 
-          <section className="rail-section" aria-label="FastAPI endpoints">
-            <div className="section-heading">
-              <SiFastapi className="fastapi-logo" aria-label="FastAPI" />
-              <h2>FastAPI Endpoints</h2>
+              <section className="rail-section" aria-label="Technology stack">
+                <div className="section-heading">
+                  <Server size={17} />
+                  <h2>Built With</h2>
+                </div>
+                <div className="technology-items rail-tech">
+                  {technologyStack.map((technology) => (
+                    <TechBadge key={technology.label} {...technology} />
+                  ))}
+                  <TechBadge label="Groq" monogram="GQ" color="#f55036" />
+                  <TechBadge label="Langfuse" logo={langfuseLogo} color="#ff5d5f" />
+                </div>
+              </section>
+
+              <section className="rail-section" aria-label="FastAPI endpoints">
+                <div className="section-heading">
+                  <SiFastapi className="fastapi-logo" aria-label="FastAPI" />
+                  <h2>FastAPI Endpoints</h2>
+                </div>
+                <div className="endpoint-grid">
+                  {endpointCatalog.map((endpoint) => (
+                    <article key={endpoint.path}>
+                      <span>{endpoint.method}</span>
+                      <strong>{endpoint.path}</strong>
+                      <p>{endpoint.purpose}</p>
+                    </article>
+                  ))}
+                </div>
+              </section>
             </div>
-            <div className="endpoint-grid">
-              {endpointCatalog.map((endpoint) => (
-                <article key={endpoint.path}>
-                  <span>{endpoint.method}</span>
-                  <strong>{endpoint.path}</strong>
-                  <p>{endpoint.purpose}</p>
-                </article>
-              ))}
-            </div>
-          </section>
+          </details>
         </aside>
 
         <section className="center-column">
-          <div className="diagram-grid">
-            <figure className="panel diagram-panel">
-              <button
-                className="diagram-zoom"
-                type="button"
-                title="Click to enlarge"
-                onClick={() =>
-                  setLightbox({ src: architectureDiagram, title: "Architecture Flow" })
-                }
-              >
-                <img src={architectureDiagram} alt="Architecture flow diagram" />
-              </button>
-              <figcaption>Architecture Flow</figcaption>
-            </figure>
-            <figure className="panel diagram-panel">
-              <button
-                className="diagram-zoom"
-                type="button"
-                title="Click to enlarge"
-                onClick={() =>
-                  setLightbox({ src: passFailDiagram, title: "Pass and Fail Gates" })
-                }
-              >
-                <img src={passFailDiagram} alt="Pass and fail decision flow diagram" />
-              </button>
-              <figcaption>Pass and Fail Gates</figcaption>
-            </figure>
-          </div>
+          <details className="system-lab-diagrams">
+            <summary>
+              <Workflow size={17} />
+              <span>
+                <strong>Architecture diagrams</strong>
+                <small>Open the system flow and pass/fail gates</small>
+              </span>
+            </summary>
+            <div className="diagram-grid">
+              <figure className="panel diagram-panel">
+                <button
+                  className="diagram-zoom"
+                  type="button"
+                  title="Click to enlarge"
+                  onClick={() =>
+                    setLightbox({ src: architectureDiagram, title: "Architecture Flow" })
+                  }
+                >
+                  <img src={architectureDiagram} alt="Architecture flow diagram" />
+                </button>
+                <figcaption>Architecture Flow</figcaption>
+              </figure>
+              <figure className="panel diagram-panel">
+                <button
+                  className="diagram-zoom"
+                  type="button"
+                  title="Click to enlarge"
+                  onClick={() =>
+                    setLightbox({ src: passFailDiagram, title: "Pass and Fail Gates" })
+                  }
+                >
+                  <img src={passFailDiagram} alt="Pass and fail decision flow diagram" />
+                </button>
+                <figcaption>Pass and Fail Gates</figcaption>
+              </figure>
+            </div>
+          </details>
 
           <section className="chat-panel panel expanded dashboard-agent-chat">
             <div className="panel-header">
@@ -1759,7 +1810,7 @@ export default function App({ auth }) {
 
         </section>
 
-        <aside className="right-rail">
+        <aside className="right-rail system-lab-outputs" aria-label="Agent outputs">
           <section className="panel analysis-panel">
             <div className="panel-header compact">
               <div>
@@ -1897,7 +1948,7 @@ export default function App({ auth }) {
               <RefreshCcw size={18} />
             </div>
             {activity.length ? (
-              <div className="activity-list">
+              <div className="activity-list" aria-live="polite">
                 {activity.map((item) => (
                   <article key={`${item.id}-${item.startedAt}`}>
                     <div>
@@ -2047,6 +2098,6 @@ export default function App({ auth }) {
         pending={coverChatPending}
         onSend={handleRefineCoverLetter}
       />
-    </main>
+    </div>
   );
 }

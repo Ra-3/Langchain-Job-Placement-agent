@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { DatabaseZap, Loader2, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api/client";
+import { clearRegisteredContexts } from "../api/sessionRegistry";
 import { useToast } from "./ToastProvider";
 import useAccessToken from "./useAccessToken";
 
@@ -13,6 +14,9 @@ const DATA_LABELS = {
   digest_items: "Digest items",
   reminders: "Reminders",
   achievements: "Achievements",
+  app_settings: "App settings",
+  knowledge_chunks: "Company research chunks",
+  company_briefs: "Company research briefs",
 };
 
 export default function PrivacyView({ auth }) {
@@ -60,11 +64,14 @@ export default function PrivacyView({ auth }) {
     try {
       const token = await getToken();
       await api.deleteAllData(token);
+      clearRegisteredContexts();
+      window.dispatchEvent(new Event("pja:data-reset"));
       setConfirmText("");
       await refresh();
       notify({
         title: "All data deleted",
-        description: "Profile, applications, resumes, searches, reminders — everything is gone.",
+        description:
+          "Profile, sessions, applications, resumes, searches, settings, and company research are gone.",
         intent: "success",
       });
     } catch (error) {
@@ -148,8 +155,8 @@ export default function PrivacyView({ auth }) {
         </div>
         <p className="pv-muted">
           Removes the profile, every application and workspace, all resume versions, saved
-          searches, digest items, reminders, and achievements from the local database. This cannot
-          be undone.
+          searches, digest items, reminders, achievements, settings, and pgvector company research
+          from the local database. This cannot be undone.
         </p>
         <div className="pv-row">
           <input

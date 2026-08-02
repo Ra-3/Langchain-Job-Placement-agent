@@ -1,6 +1,6 @@
 """Privacy controls for a single-user local deployment.
 
-- Everything is stored in a local SQLite file; nothing syncs anywhere.
+- Application and RAG data share one local PostgreSQL database.
 - ``mask_for_llm`` optionally strips contact details before resume text is
   sent to an external model.
 - ``wipe_all_data`` is the "delete all my data" switch: every table plus the
@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
+
+from sqlalchemy import text
 
 from app.db.database import session_scope
 from app.db.models import (
@@ -38,6 +40,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # to an external service (kept client-side; stored here as the source of truth).
     "confirm_external_actions": True,
 }
+
+_KNOWLEDGE_TABLES = ("company_docs", "company_briefs")
+_POSTGRES_PURGE_TABLES = (
+    "reminders",
+    "digest_items",
+    "applications",
+    "resume_versions",
+    "saved_searches",
+    "achievements",
+    "session_memory",
+    "user_profile",
+    "app_settings",
+    "company_docs",
+    "company_briefs",
+)
 
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s().-]{7,}\d)(?!\d)")
@@ -91,39 +108,109 @@ def mask_for_llm(text: str | None) -> str | None:
                 names.append(profile.full_name)
         return mask_pii(text, extra_names=names)
     except Exception:
-        logger.warning("PII masking failed; sending original text.", exc_info=True)
-        return text
+        # Privacy must fail closed.  Even when the settings/profile lookup is
+        # unavailable, the stateless redactor can still remove contact details
+        # without a database connection.  Names may remain because they depend
+        # on the profile, but the original email/phone/link must never leak.
+        logger.warning("PII masking lookup failed; applying baseline redaction.", exc_info=True)
+        return mask_pii(text)
+
+
+def _knowledge_tables(db) -> list[str]:
+    """Return knowledge tables present in the unified PostgreSQL database.
+
+    Tests still use an isolated SQLite database, where pgvector is intentionally
+    disabled and these tables do not exist.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return []
+    rows = db.execute(
+        text(
+            """
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_schema = 'public'
+              AND table_name IN ('company_docs', 'company_briefs')
+            """
+        )
+    ).scalars()
+    return [name for name in rows if name in _KNOWLEDGE_TABLES]
+
+
+def _data_summary(db) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    counts["profile"] = db.query(UserProfile).count()
+    counts["sessions"] = db.query(SessionRecord).count()
+    counts["applications"] = db.query(Application).count()
+    counts["resume_versions"] = db.query(ResumeVersion).count()
+    counts["saved_searches"] = db.query(SavedSearch).count()
+    counts["digest_items"] = db.query(DigestItem).count()
+    counts["reminders"] = db.query(Reminder).count()
+    counts["achievements"] = db.query(Achievement).count()
+    counts["app_settings"] = db.query(AppSetting).count()
+    knowledge_tables = _knowledge_tables(db)
+    counts["knowledge_chunks"] = (
+        int(db.execute(text("SELECT count(*) FROM company_docs")).scalar_one())
+        if "company_docs" in knowledge_tables
+        else 0
+    )
+    counts["company_briefs"] = (
+        int(db.execute(text("SELECT count(*) FROM company_briefs")).scalar_one())
+        if "company_briefs" in knowledge_tables
+        else 0
+    )
+    return counts
 
 
 def data_summary() -> dict[str, int]:
     """What is stored locally right now — shown on the privacy page."""
-    counts = {}
     with session_scope() as db:
-        counts["profile"] = db.query(UserProfile).count()
-        counts["sessions"] = db.query(SessionRecord).count()
-        counts["applications"] = db.query(Application).count()
-        counts["resume_versions"] = db.query(ResumeVersion).count()
-        counts["saved_searches"] = db.query(SavedSearch).count()
-        counts["digest_items"] = db.query(DigestItem).count()
-        counts["reminders"] = db.query(Reminder).count()
-        counts["achievements"] = db.query(Achievement).count()
-    return counts
+        return _data_summary(db)
 
 
 def wipe_all_data() -> dict[str, int]:
-    """Delete every stored row. Returns the counts that were removed."""
-    removed = data_summary()
+    """Delete every application and RAG row in one database transaction."""
     with session_scope() as db:
-        # Children before parents to satisfy foreign keys.
-        db.query(Reminder).delete()
-        db.query(DigestItem).delete()
-        db.query(Application).delete()
-        db.query(ResumeVersion).delete()
-        db.query(SavedSearch).delete()
-        db.query(Achievement).delete()
-        db.query(SessionRecord).delete()
-        db.query(UserProfile).delete()
-        db.query(AppSetting).delete()
+        if db.get_bind().dialect.name == "postgresql":
+            existing = set(
+                db.execute(
+                    text(
+                        """
+                        SELECT table_name
+                        FROM information_schema.tables
+                        WHERE table_schema = 'public'
+                        """
+                    )
+                ).scalars()
+            )
+            missing = [name for name in _POSTGRES_PURGE_TABLES if name not in existing]
+            if missing:
+                raise RuntimeError(
+                    "Refusing an incomplete data purge; missing PostgreSQL tables: "
+                    + ", ".join(missing)
+                )
+
+            names = ", ".join(_POSTGRES_PURGE_TABLES)
+            # The lock makes the inventory and wipe one consistent operation.
+            # PostgreSQL TRUNCATE is transactional and no CASCADE is used, so a
+            # forgotten future FK table causes a rollback instead of data residue.
+            db.execute(text(f"LOCK TABLE {names} IN ACCESS EXCLUSIVE MODE"))
+            removed = _data_summary(db)
+            db.execute(text(f"TRUNCATE TABLE {names} RESTART IDENTITY"))
+        else:
+            # Isolated unit tests use SQLite; production always takes the
+            # PostgreSQL path above.
+            removed = _data_summary(db)
+            # Children before parents to satisfy foreign keys.
+            db.query(Reminder).delete()
+            db.query(DigestItem).delete()
+            db.query(Application).delete()
+            db.query(ResumeVersion).delete()
+            db.query(SavedSearch).delete()
+            db.query(Achievement).delete()
+            db.query(SessionRecord).delete()
+            db.query(UserProfile).delete()
+            db.query(AppSetting).delete()
 
     # Also clear the live in-process store so the running server forgets too.
     from app.services.agent_service import SESSION_MEMORY

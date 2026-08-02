@@ -1,9 +1,8 @@
 """SQLAlchemy engine/session management.
 
-SQLite by default (one local file, nothing leaves the machine); the engine is
-built lazily from ``settings.database_url`` so switching to PostgreSQL later
-is a connection-string change only. Tests point ``database_url`` at a temp
-file and call :func:`reset` to get a fresh database per test.
+The local runtime uses PostgreSQL as its single source of truth. The engine is
+built lazily from ``settings.database_url``; tests may still point it at an
+isolated temporary database and call :func:`reset` between cases.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ def _build_engine():
         path_part = url.split("///", 1)[-1]
         if path_part and path_part != ":memory:":
             Path(path_part).parent.mkdir(parents=True, exist_ok=True)
-    return create_engine(url, connect_args=connect_args, future=True)
+    return create_engine(url, connect_args=connect_args, future=True, pool_pre_ping=True)
 
 
 def init_db() -> None:

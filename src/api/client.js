@@ -27,12 +27,18 @@ const normalizeJob = (job, index = 0) => ({
   title: job.title || "Untitled role",
   company: job.company || "Unknown company",
   location: job.location || "Location not specified",
-  match: job.match || null,
+  match: job.match ?? null,
   salary: job.salary || "",
   summary: job.summary || "No summary returned by the backend.",
+  description:
+    job.description ||
+    job.job_description ||
+    job.summary ||
+    "No description returned by the backend.",
   requirements: Array.isArray(job.requirements) ? job.requirements : [],
   link: job.link || job.url || "",
   url: job.url || job.link || "",
+  source: job.source || "",
 });
 
 const normalizeMemory = (memory = {}) => ({
@@ -47,6 +53,18 @@ const normalizeMemory = (memory = {}) => ({
 });
 
 const normalizeStatus = (status, fallback = "success") => status || fallback;
+
+// Cover-letter context: which job the letter targets, the posting link, and
+// evidence-grounded tips for strengthening it.
+const normalizeLetterMeta = (meta) =>
+  meta
+    ? {
+        jobTitle: meta.job_title || "",
+        companyName: meta.company_name || "",
+        jobLink: meta.job_link || "",
+        tips: Array.isArray(meta.optimization_tips) ? meta.optimization_tips : [],
+      }
+    : undefined;
 
 async function parseJsonResponse(response) {
   const details = await response.json().catch(() => ({}));
@@ -98,6 +116,7 @@ const adaptChat = (response) => {
     jobs: Array.isArray(response.jobs) ? response.jobs.map(normalizeJob) : undefined,
     analysis: response.analysis,
     letter: response.letter,
+    letterMeta: normalizeLetterMeta(response.letter_meta),
     company: response.company || undefined,
     questions: Array.isArray(response.questions) && response.questions.length
       ? response.questions
@@ -153,6 +172,10 @@ const adaptResumeAnalysis = (response) => {
       suggestions: response.improvement_suggestions || [],
       comparedJobs: response.compared_jobs || 0,
     },
+    // Job-targeted mode: evidence match against one specific posting.
+    match: response.match || null,
+    jobTitle: response.job_title || "",
+    companyName: response.company_name || "",
     memoryPatch: normalizeMemory(response.memory),
     trace: normalizeTrace(response.trace, "/resume/analyze", route, status),
   };
@@ -166,6 +189,12 @@ const adaptCoverLetter = (response) => {
     route,
     assistantMessage: response.message || "Cover-letter request handled.",
     letter: response.cover_letter || "",
+    letterMeta: normalizeLetterMeta({
+      job_title: response.job_title,
+      company_name: response.company_name,
+      job_link: response.job_link,
+      optimization_tips: response.optimization_tips,
+    }),
     memoryPatch: normalizeMemory(response.memory),
     trace: normalizeTrace(response.trace, "/cover-letter/generate", route, status),
   };
@@ -272,6 +301,7 @@ export const api = {
         resume_text: payload.resumeText,
         target_role: payload.targetRole,
         jobs: payload.jobs,
+        job: payload.job || null,
         analysis_type: payload.analysisType || null,
       },
       token,

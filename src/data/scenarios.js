@@ -1,5 +1,7 @@
 export const quickPrompts = [
   "Find Python backend developer jobs in Bangalore, I have 3 years experience.",
+  "Find digital marketing jobs in Mumbai, I have 2 years experience.",
+  "Find registered nurse jobs in Chennai.",
   "Analyze my resume against the jobs we found.",
   "Write a cover letter for the TechNova role.",
   "What skills should I learn to grow in my career?",

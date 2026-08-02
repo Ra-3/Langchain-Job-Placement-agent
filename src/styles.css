@@ -1160,6 +1160,130 @@ textarea:focus {
   gap: 4px;
 }
 
+/* Full-window enhancement studio: original vs enhanced, side by side. */
+.letter-compare-dialog {
+  width: min(1240px, calc(100vw - 32px));
+  height: calc(100vh - 48px);
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.letter-compare-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.letter-compare-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.letter-compare-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.letter-compare-pane.enhanced {
+  border-color: var(--accent-line);
+}
+
+.letter-compare-pane header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--soft-line);
+  background: var(--accent-soft);
+  font-size: 0.8rem;
+}
+
+.letter-compare-pane header span {
+  color: var(--muted);
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.letter-compare-pane pre {
+  flex: 1;
+  margin: 0;
+  padding: 14px 16px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.84rem;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.letter-compare-placeholder {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: var(--faint);
+  font-size: 0.84rem;
+  text-align: center;
+}
+
+.letter-compare-accept {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--soft-line);
+  background: #fbfcfe;
+}
+
+.letter-compare-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 900px) {
+  .letter-compare-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cover-studio-tips {
+  padding: 10px 12px;
+  border: 1px solid var(--soft-line);
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+
+.cover-studio-tips h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  color: var(--accent-strong);
+}
+
+.cover-studio-tips ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
 /* Prompt & temperature popup (reuses the memory-dialog backdrop). */
 .prompt-dialog {
   text-align: left;
@@ -1456,6 +1580,34 @@ textarea:focus {
 
 .message-bubble .dashboard-chat-letter-body p:last-child {
   margin-bottom: 0;
+}
+
+.dashboard-chat-letter-heading a {
+  flex-shrink: 0;
+  color: var(--accent-strong);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.dashboard-chat-letter-tips {
+  padding: 10px 14px;
+  border-top: 1px solid var(--soft-line);
+  background: #fbfcfe;
+}
+
+.dashboard-chat-letter-tips strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.74rem;
+  color: var(--accent-strong);
+}
+
+.dashboard-chat-letter-tips ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink-2);
+  font-size: 0.78rem;
+  line-height: 1.6;
 }
 
 /* ---------- Workbench ---------- */
@@ -3062,6 +3214,16 @@ textarea:focus {
   color: var(--faint);
 }
 
+.agent-job-meta .agent-job-source {
+  padding: 1px 8px;
+  border: 1px solid var(--soft-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
 .agent-job-summary {
   margin: 0 0 10px;
   color: var(--ink-2);
@@ -3223,6 +3385,21 @@ textarea:focus {
 
 .agent-letter-body p:last-child {
   margin-bottom: 0;
+}
+
+.agent-letter-tips {
+  padding: 12px 16px;
+  border-top: 1px solid var(--soft-line);
+  background: #fbfcfe;
+}
+
+.agent-letter-tips h5 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: var(--accent-strong);
 }
 
 .agent-letter-foot {
@@ -3409,7 +3586,8 @@ textarea:focus {
   text-align: left;
 }
 
-.agent-hero-field select {
+.agent-hero-field select,
+.agent-hero-field input {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--line);
@@ -3422,6 +3600,11 @@ textarea:focus {
   text-transform: none;
 }
 
+.agent-hero-field input::placeholder {
+  color: var(--muted);
+  font-weight: 400;
+}
+
 .agent-type-list {
   display: flex;
   flex-wrap: wrap;
@@ -3431,6 +3614,107 @@ textarea:focus {
 
 .agent-type-list.in-chat {
   margin-top: 10px;
+}
+
+/* Post-upload next-step buttons (search with resume facts / analyze first). */
+.agent-next-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Per-job fit report: evidence table + strength chips. */
+.agent-fit {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.agent-fit-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.agent-fit-confidence {
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.agent-fit-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--soft-line);
+  border-radius: 10px;
+}
+
+.agent-fit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.agent-fit-table th,
+.agent-fit-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--soft-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.agent-fit-table th {
+  color: var(--muted);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--accent-soft);
+}
+
+.agent-fit-table tr:last-child td {
+  border-bottom: none;
+}
+
+.fit-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+.fit-chip.fit-strong {
+  background: #e5f6ec;
+  color: #16794c;
+}
+
+.fit-chip.fit-partial {
+  background: #fdf3e0;
+  color: #9a6b00;
+}
+
+.fit-chip.fit-gap {
+  background: #fdeceb;
+  color: #b3261e;
+}
+
+.agent-fit-suggestions h5 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  color: var(--accent-strong);
+}
+
+/* Tailored resume panel: monospace-free pre that wraps like a document. */
+.agent-tailored-body pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.84rem;
+  line-height: 1.65;
+  color: var(--ink);
 }
 
 .agent-cover-choice {

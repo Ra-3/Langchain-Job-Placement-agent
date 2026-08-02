@@ -72,6 +72,9 @@ class TailorBody(BaseModel):
     application_id: Optional[int] = None
     job: Optional[Dict[str, Any]] = None
     base_version_id: Optional[int] = None
+    resume_text: Optional[str] = None  # tailor this text directly (chat session resume)
+    style: Optional[str] = None  # who to appeal to: ats | human | networking
+    achievement_ids: List[int] = Field(default_factory=list)
 
 
 class ApplicationCreate(BaseModel):
@@ -179,7 +182,14 @@ async def put_profile(body: ProfilePatch, _claims: dict = Depends(require_auth))
 
 @personal_router.get("/resumes")
 async def list_resumes(_claims: dict = Depends(require_auth)):
-    return {"versions": resume_service.list_versions(), "master": resume_service.get_master()}
+    master = resume_service.get_master()
+    return {
+        "versions": resume_service.list_versions(),
+        "master": master,
+        "readiness": resume_service.audit_resume_readiness(
+            master.get("content") if master else None
+        ),
+    }
 
 
 @personal_router.put("/resumes/master")
@@ -215,11 +225,18 @@ async def tailor_resume(body: TailorBody, _claims: dict = Depends(require_auth))
             "company": application["company"],
             "job_description": application["job_description"],
             "requirements": application["requirements"],
+            "link": application["source_url"],
         }
     if not job:
         raise HTTPException(status_code=400, detail="Provide an application_id or a job payload.")
     try:
-        proposal = await resume_service.propose_tailored_resume(job, body.base_version_id)
+        proposal = await resume_service.propose_tailored_resume(
+            job,
+            body.base_version_id,
+            resume_text=body.resume_text,
+            style=body.style,
+            achievement_ids=body.achievement_ids,
+        )
     except ValueError as error:
         raise _guard(error)
     return proposal
@@ -490,7 +507,10 @@ async def get_privacy(_claims: dict = Depends(require_auth)):
     return {
         "settings": privacy_service.get_settings(),
         "data": privacy_service.data_summary(),
-        "storage": "local SQLite database (data/jobagent.db) - nothing leaves this machine",
+        "storage": (
+            "One local PostgreSQL database with pgvector. Configured AI, search, "
+            "and observability providers still receive data required for their requests."
+        ),
     }
 
 

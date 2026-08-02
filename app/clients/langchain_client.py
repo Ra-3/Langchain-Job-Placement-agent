@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Sequence, Tuple
 
@@ -94,6 +95,14 @@ class CompanyIntel(BaseModel):
     internet findings about the target company."""
 
     summary: str = ""
+    what_they_do: str = Field(
+        "", description="What the company builds/sells, its business model and customers"
+    )
+    role_rationale: str = Field(
+        "", description="Why this role likely exists right now (growth, new product, backfill)"
+    )
+    values_culture: List[str] = Field(default_factory=list)
+    recent_news: List[str] = Field(default_factory=list)
     tech_stack: List[str] = Field(default_factory=list)
     hiring_insights: List[str] = Field(default_factory=list)
     search_keywords: List[str] = Field(default_factory=list)
@@ -180,7 +189,7 @@ def _chat_models(temperature: float = 0.0) -> Iterator[Tuple[str, Any]]:
 
     from langchain_openai import ChatOpenAI
 
-    def _build(api_key: str, base_url: str, model: str) -> Any:
+    def _build(api_key: str, base_url: str, model: str, extra: Optional[Dict[str, Any]] = None) -> Any:
         return ChatOpenAI(
             api_key=api_key,
             base_url=base_url,
@@ -188,13 +197,21 @@ def _chat_models(temperature: float = 0.0) -> Iterator[Tuple[str, Any]]:
             temperature=temperature,
             timeout=15,
             max_retries=1,
+            **(extra or {}),
         )
 
     if settings.gemini_api_key:
         yield ("gemini", _build(settings.gemini_api_key, settings.gemini_base_url, settings.gemini_model_name))
 
     if settings.groq_api_key:
-        yield ("groq", _build(settings.groq_api_key, settings.groq_base_url, settings.groq_model_name))
+        groq_extra: Optional[Dict[str, Any]] = None
+        if "qwen" in (settings.groq_model_name or "").lower():
+            # Qwen on Groq is a hybrid reasoning model: let it think internally
+            # but return only the final answer, so structured JSON parsing and
+            # streamed replies stay clean. Groq-specific params must ride in
+            # extra_body - the OpenAI SDK rejects them as top-level kwargs.
+            groq_extra = {"extra_body": {"reasoning_format": "hidden"}}
+        yield ("groq", _build(settings.groq_api_key, settings.groq_base_url, settings.groq_model_name, groq_extra))
 
 
 def _failover_llm(temperature: float = 0.0) -> Optional[Any]:
@@ -213,6 +230,19 @@ def _note_provider(message: AIMessage) -> AIMessage:
     model_name = (message.response_metadata or {}).get("model_name")
     if model_name:
         annotate_current_span(metadata={"model": model_name})
+    return message
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>\s*", flags=re.DOTALL)
+
+
+def _strip_reasoning(message: AIMessage) -> AIMessage:
+    """Drop <think>...</think> traces some reasoning models (Qwen) emit, so
+    downstream parsers and users only ever see the final answer. No-op for
+    models that don't think out loud."""
+
+    if isinstance(message.content, str) and "<think>" in message.content:
+        message.content = _THINK_BLOCK.sub("", message.content).strip()
     return message
 
 
@@ -240,7 +270,7 @@ async def _complete(
             ("human", "{user}"),
         ]
     )
-    chain = prompt | llm | RunnableLambda(_note_provider) | StrOutputParser()
+    chain = prompt | llm | RunnableLambda(_note_provider) | RunnableLambda(_strip_reasoning) | StrOutputParser()
     try:
         content = await chain.ainvoke(
             {"system": system, "user": user, "history": list(history)},
@@ -277,7 +307,7 @@ async def _structured(
             ("human", user_template),
         ]
     ).partial(format_instructions=parser.get_format_instructions())
-    chain = prompt | llm | RunnableLambda(_note_provider) | parser
+    chain = prompt | llm | RunnableLambda(_note_provider) | RunnableLambda(_strip_reasoning) | parser
     try:
         return await chain.ainvoke(
             {**variables, "history": list(history)},
@@ -363,6 +393,7 @@ async def generate_resume_insights_with_langchain(
     resume_text: str,
     target_role: Optional[str] = None,
     analysis_type: Optional[str] = None,
+    job_context: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     result = await _structured(
         prompts.RESUME_INSIGHTS_SYSTEM,
@@ -372,6 +403,8 @@ async def generate_resume_insights_with_langchain(
                 analysis_type or "", prompts.RESUME_ANALYSIS_FOCUS_DEFAULT
             ),
             "target_role": target_role or "unspecified",
+            "job_context": job_context
+            or "(no specific posting - benchmark against typical postings for the role)",
             "resume_text": resume_text,
         },
         _RESUME_PARSER,
@@ -517,10 +550,13 @@ async def generate_cover_letter_with_langchain(
     extra_instructions: Optional[str] = None,
     temperature: Optional[float] = None,
     company_intel: Optional[Dict[str, Any]] = None,
+    proof_points: Optional[str] = None,
 ) -> Optional[str]:
     """First-draft cover letter. The studio can override the system prompt and
     temperature (manual mode) and add per-company context: live company intel
-    and the user's own emphasis instructions, which always take priority."""
+    and the user's own emphasis instructions, which always take priority.
+    `proof_points` is the pre-computed evidence check (verified strengths +
+    unproven requirements) that grounds every claim in the real resume."""
 
     user_prompt = prompts.COVER_LETTER_USER.format(
         tone=tone or "professional",
@@ -536,6 +572,14 @@ async def generate_cover_letter_with_langchain(
         intel_lines = []
         if company_intel.get("summary"):
             intel_lines.append(company_intel["summary"])
+        if company_intel.get("what_they_do"):
+            intel_lines.append(company_intel["what_they_do"])
+        if company_intel.get("role_rationale"):
+            intel_lines.append("Why this role likely exists: " + company_intel["role_rationale"])
+        if company_intel.get("values_culture"):
+            intel_lines.append("Values/culture: " + ", ".join(company_intel["values_culture"][:5]))
+        if company_intel.get("recent_news"):
+            intel_lines.append("Recent developments: " + "; ".join(company_intel["recent_news"][:3]))
         if company_intel.get("tech_stack"):
             intel_lines.append("Known tech stack: " + ", ".join(company_intel["tech_stack"][:8]))
         if company_intel.get("tailoring_tips"):
@@ -546,6 +590,11 @@ async def generate_cover_letter_with_langchain(
                 "(use it to tailor the letter, never quote it verbatim):\n"
                 + "\n".join(intel_lines)
             )
+    if proof_points:
+        user_prompt += (
+            "\n\nEvidence check of the resume against this job's requirements "
+            "(ground every claim in these facts):\n" + proof_points
+        )
     if extra_instructions and extra_instructions.strip():
         user_prompt += (
             "\n\nInstructions from the candidate (these take priority over everything above):\n"
@@ -613,17 +662,40 @@ async def tailor_resume_with_langchain(
     company_name: str,
     job_description: str,
     resume_text: str,
+    style: Optional[str] = None,
+    proof_points: Optional[str] = None,
+    approved_evidence: Optional[str] = None,
 ) -> Optional[str]:
     """Reword/reorder the master resume for one job. The system prompt forbids
-    inventing experience; the caller shows a diff and requires user approval."""
+    inventing experience; the caller shows a diff and requires user approval.
+    `style` picks who the rewrite must appeal to (ats | human | networking);
+    `proof_points` grounds the rewrite in the pre-computed evidence check;
+    `approved_evidence` contains source-labelled facts the user explicitly
+    selected and is the only material that may add claims absent from the base."""
+    user_prompt = prompts.TAILOR_RESUME_USER.format(
+        job_title=job_title,
+        company_name=company_name,
+        job_description=job_description,
+        tailoring_focus=prompts.TAILOR_RESUME_STYLES.get(
+            style or "", prompts.TAILOR_RESUME_STYLE_DEFAULT
+        ),
+        resume_text=resume_text,
+    )
+    if proof_points:
+        user_prompt += (
+            "\n\nEvidence check of this resume against the job's requirements "
+            "(emphasize the verified strengths; never fabricate the unproven ones):\n"
+            + proof_points
+        )
+    if approved_evidence:
+        user_prompt += (
+            "\n\nAPPROVED PERSONAL EVIDENCE (each block is source-labelled; only these "
+            "facts may be added when they are absent from the master resume):\n"
+            + approved_evidence
+        )
     return await _complete(
         prompts.TAILOR_RESUME_SYSTEM,
-        prompts.TAILOR_RESUME_USER.format(
-            job_title=job_title,
-            company_name=company_name,
-            job_description=job_description,
-            resume_text=resume_text,
-        ),
+        user_prompt,
         task="tailor_resume",
     )
 

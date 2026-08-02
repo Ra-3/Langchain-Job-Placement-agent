@@ -22,10 +22,19 @@ from app.clients.langchain_client import (
 )
 from app.core.config import settings
 from app.core.observability import annotate_current_span, trace_workflow
+from app.services import knowledge_service
 
 logger = logging.getLogger(__name__)
 
 _MAX_SNIPPETS = 8
+_MAX_PAGES = 3
+# Job boards and aggregators block scraping or add noise; research fetches
+# only pages the company controls (or neutral references).
+_SKIP_PAGE_HOSTS = (
+    "linkedin.com", "glassdoor.", "indeed.", "naukri.com", "ambitionbox.com",
+    "google.com", "youtube.com", "facebook.com", "instagram.com", "x.com",
+    "twitter.com",
+)
 
 
 def normalize_company(company: str | None) -> str:
@@ -160,10 +169,67 @@ async def suggest_company(query: str, role: str | None = None) -> dict[str, Any]
     }
 
 
+@trace_workflow("fetch-company-pages", as_type="tool")
+def fetch_company_pages(company: str, role: str | None = None) -> list[dict[str, str]]:
+    """Fetch real pages about the company (its own about/careers pages and
+    neutral references) so the brief is grounded in more than SERP snippets."""
+    if not settings.serpapi_api_key:
+        return []
+
+    try:
+        import requests
+    except Exception:
+        return []
+
+    try:
+        response = requests.get(
+            "https://serpapi.com/search.json",
+            params={
+                "engine": "google",
+                "q": f"{company} company about careers",
+                "num": 10,
+                "api_key": settings.serpapi_api_key,
+            },
+            timeout=8,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except Exception:
+        logger.warning("Company page search failed for %s", company, exc_info=True)
+        return []
+
+    pages: list[dict[str, str]] = []
+    seen_hosts: set[str] = set()
+    for item in payload.get("organic_results") or []:
+        url = item.get("link") or ""
+        host = url.split("/")[2].lower().removeprefix("www.") if url.count("/") >= 2 else ""
+        if not url or not host or any(skip in host for skip in _SKIP_PAGE_HOSTS):
+            continue
+        if host in seen_hosts:
+            continue
+        text = knowledge_service.fetch_page_text(url)
+        if len(text) < 400:
+            continue
+        seen_hosts.add(host)
+        pages.append({"url": url, "title": item.get("title") or host, "text": text})
+        if len(pages) >= _MAX_PAGES:
+            break
+
+    annotate_current_span(metadata={"company": company, "pages": len(pages)})
+    return pages
+
+
 async def get_company_intel(
     context: dict[str, Any], company: str, role: str | None = None
 ) -> Optional[dict[str, Any]]:
-    """Session-cached company intel: internet findings + LLM distillation."""
+    """Company intel with three layers of grounding and caching:
+
+    1. Session cache (fastest, per conversation).
+    2. Persistent brief in the pgvector store with a TTL - research is reused
+       across sessions and users instead of re-burning API quota.
+    3. Fresh research: SERP snippets + the company's real pages, ingested into
+       the knowledge store, retrieved per-topic, and distilled by the LLM.
+    """
     key = normalize_company(company)
     if not key:
         return None
@@ -172,13 +238,38 @@ async def get_company_intel(
     if key in cache:
         return cache[key]
 
-    # Blocking HTTP call: run in a worker thread so the event loop stays free.
+    stored = knowledge_service.get_brief(key)
+    if stored:
+        cache[key] = stored
+        return stored
+
+    # Blocking HTTP calls: run in worker threads so the event loop stays free.
     findings = await asyncio.to_thread(fetch_company_findings, company, role)
+    pages = await asyncio.to_thread(fetch_company_pages, company, role)
+
+    sources: list[str] = []
+    if pages:
+        sources = [page["url"] for page in pages]
+        await asyncio.to_thread(knowledge_service.ingest_pages, key, pages)
+        # Retrieval-grounded distillation: pull the most relevant chunks from
+        # the freshly ingested pages, tagged with their source URL.
+        retrieved = await asyncio.to_thread(
+            knowledge_service.retrieve,
+            key,
+            f"what {company} does, products, customers, values, culture, hiring for {role or 'this role'}",
+            6,
+        )
+        findings = list(findings) + [
+            f"[from {hit['source_url']}] {hit['chunk'][:500]}" for hit in retrieved
+        ]
+
     intel = await research_company_intel_with_langchain(company, role, findings)
     if intel is None:
         return None
 
     intel["company"] = company
     intel["grounded"] = bool(findings)
+    intel["sources"] = sources
     cache[key] = intel
+    knowledge_service.store_brief(key, intel)
     return intel

@@ -96,7 +96,9 @@ class ResumeVersion(Base):
     __tablename__ = "resume_versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(120))
+    # Existing locally generated labels can include role, company, style, and a
+    # timestamp; PostgreSQL enforces this limit whereas SQLite did not.
+    name: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
     is_master: Mapped[bool] = mapped_column(Boolean, default=False)
